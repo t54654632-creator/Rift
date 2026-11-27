@@ -1,0 +1,34 @@
+# Личные токены, конфиги и локальная база (НИКОГДА не коммитить!)
+ym_token.txt
+discord_rpc.json
+deezer_arl.txt
+vk_token.txt
+rift_library.db
+rift_library.db-wal
+rift_library.db-shm
+island_pos.json
+audio_cache/
+
+# Виртуальные окружения Python
+.venv/
+venv/
+env/
+
+# Артефакты сборки PyInstaller и архивы
+build/
+dist/
+*.spec
+*.zip
+*.exe
+!Rift_Setup.iss
+
+# Кэш Python и IDE
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+sc_token.txt

@@ -1,0 +1,7 @@
+flask>=3.0.0
+waitress>=3.0.0
+requests>=2.31.0
+certifi>=2024.0.0
+ytmusicapi>=1.8.0
+yt-dlp>=2024.10.0
+yandex-music>=2.2.0

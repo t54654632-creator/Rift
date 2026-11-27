@@ -1,0 +1,92 @@
+name: Build Rift Windows EXE
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pywebview
+
+      - name: Build Rift.exe with PyInstaller
+        shell: pwsh
+        run: |
+          $argsList = @(
+            "--noconfirm",
+            "--clean",
+            "--windowed",
+            "--onedir",
+            "--name", "Rift",
+            "--collect-all", "requests",
+            "--collect-all", "certifi",
+            "--collect-data", "ytmusicapi",
+            "--collect-submodules", "yt_dlp",
+            "--hidden-import", "flask",
+            "--hidden-import", "waitress",
+            "--hidden-import", "requests",
+            "--hidden-import", "urllib3",
+            "--hidden-import", "charset_normalizer",
+            "--hidden-import", "idna",
+            "--hidden-import", "certifi",
+            "--hidden-import", "ytmusicapi",
+            "--hidden-import", "yt_dlp",
+            "--hidden-import", "yandex_music",
+            "--hidden-import", "tkinter",
+            "--collect-all", "webview",
+            "--hidden-import", "webview",
+            "--hidden-import", "clr",
+            "--collect-all", "pythonnet",
+            "--collect-all", "clr_loader"
+          )
+          if (Test-Path "rift_icon.ico") {
+            $argsList += @("--icon", "rift_icon.ico", "--add-data", "rift_icon.ico;.")
+          }
+          $argsList += "rift_desktop.py"
+          python -m PyInstaller @argsList
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          if (Test-Path "rift_icon.ico") { Copy-Item "rift_icon.ico" "dist/Rift/" }
+          if (Test-Path "ym_token.example.txt") { Copy-Item "ym_token.example.txt" "dist/Rift/ym_token.txt" }
+          if (Test-Path "README.md") { Copy-Item "README.md" "dist/Rift/" }
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-" + $env:GITHUB_SHA.Substring(0, 7) }
+          $zipName = "Rift-Windows-$tag.zip"
+          Compress-Archive -Path "dist/Rift/*" -DestinationPath $zipName -Force
+          echo "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rift-Windows-Build
+          path: ${{ env.ZIP_NAME }}
+          retention-days: 14
+
+      - name: Publish GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP_NAME }}
+          generate_release_notes: true
