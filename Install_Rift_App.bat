@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title Rift v7.7 - Installer
+title Rift v8.0 - Installer
 
 if exist ".venv\Scripts\python.exe" goto :run_py
 

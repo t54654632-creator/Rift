@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Rift v7.7 Desktop — Строго типизированный 64-bit Win32 Островок (без серых рамок, без обрезания звука на 125%/150% DPI, без съезжания).
+Rift v8.0 Desktop — Строго типизированный 64-bit Win32 Островок (без серых рамок, без обрезания звука на 125%/150% DPI, без съезжания).
 """
 
 import ctypes
@@ -15,7 +15,46 @@ import time
 import urllib.request
 import webbrowser
 
+import config
+from logger import get_logger, setup_logging
 import rift
+
+setup_logging()
+log = get_logger("desktop")
+
+# Обходим системный HTTP-прокси (Happ / VPN) для локальных обращений к 127.0.0.1!
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_shutdown_started = threading.Event()
+
+
+def graceful_shutdown(window=None, island=None) -> None:
+    """Штатное завершение: Discord RPC + остановка воркеров + SQLite WAL checkpoint + watchdog 3с."""
+    if _shutdown_started.is_set():
+        return
+    _shutdown_started.set()
+    log.info("Запуск штатного завершения Rift Desktop...")
+
+    def _watchdog() -> None:
+        time.sleep(3.0)
+        log.warning("Таймаут штатного завершения (3с) — аварийный os._exit(0).")
+        os._exit(0)
+
+    threading.Thread(target=_watchdog, name="rift-shutdown-watchdog", daemon=True).start()
+
+    try:
+        rift.shutdown_backend()
+    except Exception:
+        log.exception("Ошибка при остановке бэкенда в graceful_shutdown")
+
+    for label, win in (("island", island), ("main", window)):
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception as exc:
+                log.debug("Закрытие окна %s: %s", label, exc)
+
+    log.info("Штатное завершение Rift Desktop завершено.")
+    os._exit(0)
 
 HWND_TOPMOST = ctypes.c_void_p(-1)
 SWP_NOSIZE = 0x0001
@@ -50,7 +89,7 @@ DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_BORDER_COLOR = 34
 DWMWA_COLOR_NONE = 0xFFFFFFFE
 
-ISLAND_POS_FILE = os.path.join(rift.BASE_DIR, "island_pos.json")
+ISLAND_POS_FILE = config.ISLAND_POS_FILE
 
 
 class _RECT(ctypes.Structure):
@@ -148,8 +187,8 @@ def get_system_dpi_scale() -> float:
             dpi = int(_u32.GetDpiForSystem())
             if dpi >= 96:
                 return dpi / 96.0
-        except Exception:
-            pass
+        except Exception as _exc:
+            log.debug("Игнорируемое исключение: %s", _exc)
     return 1.0
 
 
@@ -159,8 +198,8 @@ def get_window_dpi_scale(hwnd: int) -> float:
             dpi = int(_u32.GetDpiForWindow(ctypes.c_void_p(hwnd)))
             if dpi >= 96:
                 return dpi / 96.0
-        except Exception:
-            pass
+        except Exception as _exc:
+            log.debug("Игнорируемое исключение: %s", _exc)
     return get_system_dpi_scale()
 
 
@@ -168,8 +207,8 @@ def get_screen_size() -> tuple[int, int]:
     if _ensure_win32():
         try:
             return int(_u32.GetSystemMetrics(0)), int(_u32.GetSystemMetrics(1))
-        except Exception:
-            pass
+        except Exception as _exc:
+            log.debug("Игнорируемое исключение: %s", _exc)
     return 1920, 1080
 
 
@@ -186,17 +225,16 @@ def load_saved_island_pos(default_phys_w: int) -> tuple[int, int]:
             x = max(0, min(sw - 120, x))
             y = max(0, min(sh - 60, y))
             return x, y
-    except Exception:
-        pass
+    except Exception as _exc:
+        log.debug("Игнорируемое исключение: %s", _exc)
     return def_x, def_y
 
 
 def save_island_pos(x: int, y: int) -> None:
     try:
-        with open(ISLAND_POS_FILE, "w", encoding="utf-8") as f:
-            json.dump({"x": int(x), "y": int(y)}, f)
-    except Exception:
-        pass
+        config.atomic_write_json(ISLAND_POS_FILE, {"x": int(x), "y": int(y)})
+    except Exception as exc:
+        log.warning("Не удалось сохранить позицию Островка: %s", exc)
 
 
 def get_window_physical_rect(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -247,8 +285,8 @@ def _apply_win32_island_chrome(hwnd: int, radius_dip: int = 30, scale_override: 
         ):
             try:
                 _dwm.DwmSetWindowAttribute(hp, attr, ctypes.byref(val), ctypes.sizeof(val))
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("Игнорируемое исключение: %s", _exc)
 
         # 4. Точный 64-bit HRGN контур в физических пикселях
         rect = get_window_physical_rect(h)
@@ -268,7 +306,7 @@ def _apply_win32_island_chrome(hwnd: int, radius_dip: int = 30, scale_override: 
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         )
     except Exception as exc:
-        print(f"[Rift Island] chrome err: {exc}", flush=True)
+        log.warning("Island chrome error: %s", exc)
 
 
 def _reinforce_topmost(hwnd: int) -> None:
@@ -281,8 +319,8 @@ def _reinforce_topmost(hwnd: int) -> None:
             0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        log.debug("Игнорируемое исключение: %s", _exc)
 
 
 def _find_icon_path() -> str:
@@ -303,8 +341,8 @@ def _set_win32_app_id() -> None:
         return
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Rift.Music.Desktop")
-    except Exception:
-        pass
+    except Exception as _exc:
+        log.debug("Игнорируемое исключение: %s", _exc)
 
 
 def _apply_win32_window_icon(hwnd: int) -> None:
@@ -328,8 +366,8 @@ def _apply_win32_window_icon(hwnd: int) -> None:
             _u32.SendMessageW(hp, WM_SETICON, ctypes.c_void_p(0), ctypes.c_void_p(h_small))
         if h_big:
             _u32.SendMessageW(hp, WM_SETICON, ctypes.c_void_p(1), ctypes.c_void_p(h_big))
-    except Exception:
-        pass
+    except Exception as _exc:
+        log.debug("Игнорируемое исключение: %s", _exc)
 
 
 def _apply_win32_window_polish(hwnd: int, theme: str = "oled") -> bool:
@@ -343,14 +381,14 @@ def _apply_win32_window_polish(hwnd: int, theme: str = "oled") -> bool:
         for attr in (20, 19):
             try:
                 _dwm.DwmSetWindowAttribute(hp, attr, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("Игнорируемое исключение: %s", _exc)
 
         round_pref = ctypes.c_int(2)
         try:
             _dwm.DwmSetWindowAttribute(hp, 33, ctypes.byref(round_pref), ctypes.sizeof(round_pref))
-        except Exception:
-            pass
+        except Exception as _exc:
+            log.debug("Игнорируемое исключение: %s", _exc)
 
         caption_colors = {
             "oled": 0x00000000,
@@ -371,8 +409,8 @@ def _apply_win32_window_polish(hwnd: int, theme: str = "oled") -> bool:
         for attr, val in ((35, cap_color), (34, brd_color), (36, text_color)):
             try:
                 _dwm.DwmSetWindowAttribute(hp, attr, ctypes.byref(val), ctypes.sizeof(val))
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("Игнорируемое исключение: %s", _exc)
 
         _apply_win32_window_icon(hwnd)
         _u32.SetWindowPos(
@@ -420,8 +458,8 @@ def get_webview_hwnd(window, title_fallback: str = "Rift") -> int:
         native = getattr(window, "native", None)
         if native is not None and hasattr(native, "Handle"):
             return int(native.Handle.ToInt64())
-    except Exception:
-        pass
+    except Exception as _exc:
+        log.debug("Игнорируемое исключение: %s", _exc)
     return 0
 
 
@@ -442,12 +480,12 @@ def apply_window_polish_async(window=None, theme: str = "oled", retries: int = 2
     threading.Thread(target=_worker, daemon=True).start()
 
 
-APP_VERSION = "7.7"
+APP_VERSION = config.APP_VERSION
 
 
 def is_rift_alive(port: int, expected_version: str | None = APP_VERSION) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.8) as resp:
+        with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}/api/health", timeout=0.8) as resp:
             if resp.status != 200:
                 return False
             if not expected_version:
@@ -518,8 +556,8 @@ class DesktopWindowAPI:
         if self._window is not None:
             try:
                 self._window.minimize()
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("Игнорируемое исключение: %s", _exc)
 
     def maximize(self):
         if self._window is None:
@@ -558,24 +596,11 @@ class DesktopWindowAPI:
         except Exception:
             try:
                 self._window.toggle_fullscreen()
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("Игнорируемое исключение: %s", _exc)
 
     def close(self):
-        try:
-            rift.shutdown_discord_rpc()
-        except Exception:
-            pass
-        if self._island is not None:
-            try:
-                self._island.destroy()
-            except Exception:
-                pass
-        if self._window is not None:
-            try:
-                self._window.destroy()
-            except Exception:
-                os._exit(0)
+        graceful_shutdown(window=self._window, island=self._island)
 
 
 class PyWebViewIslandAPI:
@@ -742,8 +767,8 @@ class PyWebViewIslandAPI:
             else:
                 self._window.hide()
             self._visible = target
-        except Exception:
-            pass
+        except Exception as _exc:
+            log.debug("Игнорируемое исключение: %s", _exc)
         return self._visible
 
 
@@ -774,9 +799,9 @@ class TkinterDynamicIsland:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                urllib.request.urlopen(req, timeout=1.5).close()
-            except Exception:
-                pass
+                _LOCAL_OPENER.open(req, timeout=1.5).close()
+            except Exception as _exc:
+                log.debug("Игнорируемое исключение: %s", _exc)
         threading.Thread(target=_req, daemon=True).start()
 
     def set_visible(self, action: str) -> bool:
@@ -790,8 +815,8 @@ class TkinterDynamicIsland:
                     self.root.after(0, self.root.deiconify)
                 else:
                     self.root.after(0, self.root.withdraw)
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("Игнорируемое исключение: %s", _exc)
         return self.visible
 
     def run_forever(self):
@@ -958,7 +983,7 @@ class TkinterDynamicIsland:
             while self._running:
                 try:
                     url = f"{self.base_url}/api/player/state" if last_ver < 0 else f"{self.base_url}/api/player/state?since={last_ver}&wait=12"
-                    with urllib.request.urlopen(url, timeout=15.0) as r:
+                    with _LOCAL_OPENER.open(url, timeout=15.0) as r:
                         st = json.loads(r.read().decode("utf-8"))
                         self._last_state = st
                         last_ver = int(st.get("ver") or 0)
@@ -1120,10 +1145,10 @@ def main() -> None:
 
         try:
             window.events.shown += lambda: apply_window_polish_async(window, "oled", retries=15)
-            window.events.closed += lambda: os._exit(0)
+            window.events.closed += lambda: graceful_shutdown(window=None, island=island_win)
             island_win.events.shown += lambda: island_api.init_shape_async()
-        except Exception:
-            pass
+        except Exception as _exc:
+            log.debug("Игнорируемое исключение: %s", _exc)
         apply_window_polish_async(window, "oled", retries=25)
         island_api.init_shape_async()
 
@@ -1136,7 +1161,7 @@ def main() -> None:
             webview.start()
         return
     except Exception as exc:
-        print(f"[Rift Desktop] pywebview недоступен ({exc}) — запускаю окно приложения + нативный Островок...", flush=True)
+        log.warning("pywebview недоступен (%s) — запускаю окно Edge/Chrome + нативный Островок", exc)
 
     if not launch_browser_app_window(base_url):
         webbrowser.open(base_url)
@@ -1145,7 +1170,10 @@ def main() -> None:
 
     tk_island = TkinterDynamicIsland(base_url)
     rift.set_desktop_island_hook(tk_island.set_visible)
-    tk_island.run_forever()
+    try:
+        tk_island.run_forever()
+    finally:
+        graceful_shutdown()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Rift v7.7 — Надёжный установщик полноценного приложения Windows (Rift.exe).
+Rift v8.0 — Надёжный установщик полноценного приложения Windows (Rift.exe).
 Без багов cmd.exe, без кракозябр, без самозавершения процесса и без молчаливого закрытия окна.
 """
 
@@ -14,7 +14,7 @@ import traceback
 
 APP_NAME = "Rift"
 APP_DISPLAY_NAME = "Rift Music Player"
-APP_VERSION = "7.7"
+APP_VERSION = "8.0"
 USER_DATA_FILES = (
     "ym_token.txt",
     "discord_rpc.json",
@@ -222,8 +222,23 @@ def main() -> int:
         "--hidden-import", "yandex_music",
         "--hidden-import", "tkinter",
     ]
+    web_src = os.path.join(base_dir, "web")
+    if os.path.isdir(web_src):
+        pyi_cmd += ["--add-data", f"{web_src};web"]
     if os.path.exists(ico_src):
         pyi_cmd += ["--icon", ico_src, "--add-data", f"{ico_src};."]
+    for mod in (
+        "config",
+        "logger",
+        "db",
+        "discord_rpc",
+        "lyrics",
+        "providers",
+        "providers.yandex",
+        "providers.soundcloud",
+        "providers.youtube",
+    ):
+        pyi_cmd += ["--hidden-import", mod]
     pyi_cmd += wv_args
     pyi_cmd.append(os.path.join(base_dir, "rift_desktop.py"))
 

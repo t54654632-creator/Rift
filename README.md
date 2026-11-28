@@ -1,53 +1,32 @@
-# Rift
+# Rift v8.0
 
-Локальный десктопный музыкальный плеер для Windows, объединяющий **Яндекс Музыку**, **SoundCloud** и **YouTube Music** в одном минималистичном OLED/Dark-интерфейсе.
+Модульный локальный десктопный музыкальный плеер для Windows: **Яндекс Музыка (320 кбит/с)**, **SoundCloud без токена** и **YouTube Music** в одном минималистичном OLED/Dark-интерфейсе.
 
-## Возможности
+## Архитектура (v8.0)
 
-* **Три источника в одном поиске:**
-  * **SoundCloud** и **YouTube Music** работают сразу без API-ключей и авторизации (включая прямые ссылки `soundcloud.com` / `on.soundcloud.com`).
-  * **Яндекс Музыка** (по личному OAuth-токену) — поток до 320 кбит/с, Моя волна с настройками характера/настроения/языка, чарт, подборки, лайки и плейлисты.
-* **Плавающий Островок (Dynamic Island):** всегда поверх окон, управление воспроизведением, громкостью, лайком/дизлайком и перемоткой с корректной поддержкой DPI-масштабирования Windows.
-* **Синхронизированные тексты песен (Live Lyrics):** официальные LRC-тексты ЯМ, LRCLIB и YouTube Music с построчным появлением в такт и ручной подстройкой тайминга.
-* **Встроенный Discord Rich Presence:** нативное подключение к локальному IPC-каналу Discord без сторонних плагинов и зависимостей — показывает трек, артиста, обложку и живую полоску времени (`Listening`).
-* **10-полосный Web Audio эквалайзер** с пресетами, предусилителем и реальным анализатором спектра.
-* **Локальная медиатека на SQLite:** лайки, дизлайки, собственные плейлисты, история, локальный кэш треков на диске и экспорт/импорт в JSON.
-* **Темы оформления:** глубокий **OLED** с неоновыми акцентами и строгий **Тёмный минимализм**.
+```text
+Rift/
+├── config.py            # Пути (APP_DIR / DATA_DIR / _MEIPASS), атомарная запись конфигов, HTTP_SESSION с ретраями
+├── logger.py            # Ротируемый логгер (logs/rift.log, 3×3 МБ) с уровнями DEBUG/INFO/WARNING/ERROR
+├── db.py                # SQLite (WAL + busy_timeout=5000 + wal_checkpoint(TRUNCATE)), TTL-кэш и дисковый аудиокэш
+├── discord_rpc.py       # Нативный Discord IPC Rich Presence (Listening) без сторонних библиотек
+├── providers/
+│   ├── yandex.py        # Яндекс Музыка (OAuth, 320k, Моя волна, чарты, LRC)
+│   ├── soundcloud.py    # SoundCloud без токена (__sc_hydration + track_authorization + yt-dlp fallback)
+│   └── youtube.py       # YouTube Music + yt-dlp маршрутизатор потоков
+├── web/
+│   ├── templates/       # player.html, island.html
+│   └── static/          # css/player.css, css/island.css, js/player.js, js/island.js
+├── rift.py              # Flask API-сервер, Taste Engine, Lyrics, HLS/Range-стриминг
+├── rift_desktop.py      # Win32 / pywebview оболочка + Островок + graceful_shutdown() с watchdog
+└── install_rift.py      # Установщик Rift.exe в %LOCALAPPDATA%\Rift с переносом базы и созданием ярлыков
+```
 
 ## Быстрый старт
 
-### Вариант 1: Готовая сборка (Releases)
-1. Скачайте свежий архив `Rift-Windows-*.zip` из раздела **Releases**.
-2. Распакуйте в удобную папку и запустите `Rift.exe`.
-
-### Вариант 2: Запуск из исходников (Python 3.10–3.12)
-```bash
-git clone https://github.com/<your-username>/rift.git
-cd rift
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt pywebview
-python rift_desktop.py
-```
-
-### Вариант 3: Установка как приложение Windows в один клик
-Запустите `Install_Rift_App.bat` (или `.venv\Scripts\python.exe install_rift.py`) — скрипт соберёт `Rift.exe`, установит его в `%LOCALAPPDATA%\Rift` и создаст ярлыки на Рабочем столе и в меню «Пуск».
-
-## Настройка (необязательно)
-
-Все настройки доступны прямо внутри плеера по кнопке **⚙**:
-* **Яндекс Музыка:** вставьте ваш OAuth-токен (хранится локально в `ym_token.txt` и не покидает ваш ПК).
-* **Discord Rich Presence:** создайте приложение с именем `Rift` на [Discord Developer Portal](https://discord.com/developers/applications), скопируйте **Application ID**, вставьте в настройках Rift и включите тумблер **Discord RPC**.
-
-## Автоматическая сборка через GitHub Actions
-
-В репозитории настроен workflow `.github/workflows/build.yml`:
-* При каждом `push` в `main` собирается свежий `Rift-Windows-*.zip` и сохраняется во вкладке **Actions → Artifacts**.
-* При пуше тега вида `v7.7` (`git tag v7.7 && git push origin v7.7`) автоматически создаётся релиз во вкладке **Releases** с готовым архивом.
-
-## Дисклеймер
-
-Проект создан в образовательных целях и для личного некоммерческого использования. Приложение не содержит встроенных токенов или ключей доступа и взаимодействует с внешними сервисами исключительно через публичные библиотеки (`yt-dlp`, `ytmusicapi`, `yandex-music`) от лица пользователя.
+* **Из исходников:** запусти `Rift_Desktop.bat` (или `.venv\Scripts\python.exe rift_desktop.py`).
+* **Как приложение Windows:** запусти `Install_Rift_App.bat` — скрипт соберёт `Rift.exe`, перенесёт `rift_library.db`, `ym_token.txt`, `discord_rpc.json` в `%LOCALAPPDATA%\Rift` и создаст ярлыки на Рабочем столе и в «Пуске».
+* **Автосборка на GitHub:** при пуше тега `v8.0` workflow `.github/workflows/build.yml` соберёт `Rift-Windows-v8.0.zip` в раздел **Releases**.
 
 ## Лицензия
 

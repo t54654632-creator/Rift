@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rift Island</title>
+<link rel="stylesheet" href="/static/css/island.css">
+</head>
+<body oncontextmenu="return false;" ondragstart="return false;">
+<div class="island" id="island">
+    <div class="top-row">
+        <img id="cov" class="cover" src="" alt="" draggable="false">
+        <div class="meta">
+            <div id="tit" class="title">Rift</div>
+            <div id="art" class="artist">Ожидание музыки...</div>
+        </div>
+        <div class="right-mini">
+            <button id="b-mode" class="mini-btn" title="Свернуть / развернуть островок" onclick="toggleCompact(event)">
+                <svg id="i-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 15 12 9 6 15"/></svg>
+            </button>
+        </div>
+    </div>
+    <div class="extra">
+        <div class="prog-wrap">
+            <span id="tc" class="t-lbl">0:00</span>
+            <div class="prog-hit" id="prog-hit">
+                <div class="prog-track"><div id="pfill" class="prog-fill"></div></div>
+            </div>
+            <span id="tt" class="t-lbl r">0:00</span>
+        </div>
+        <div class="ctrls">
+            <button id="b-dis" class="cbtn" title="Дизлайк и пропустить" onclick="sendCmd('dislike')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+            </button>
+            <button class="cbtn" title="Предыдущий" onclick="sendCmd('prev')">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+            </button>
+            <button class="cbtn play" title="Старт / Пауза" onclick="sendCmd('toggle')">
+                <svg id="i-pl" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <svg id="i-ps" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+            </button>
+            <button class="cbtn" title="Следующий" onclick="sendCmd('next')">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+            </button>
+            <button id="b-lik" class="cbtn" title="Лайк" onclick="sendCmd('like')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </button>
+        </div>
+        <div class="vol-row" id="vol-row">
+            <button id="b-mute" class="vol-btn" title="Вкл / выкл звук" onclick="sendCmd('mute')">
+                <svg id="v-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <svg id="v-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" style="display:none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+            </button>
+            <div class="vol-hit" id="vol-hit">
+                <div class="vol-track">
+                    <div id="vfill" class="vol-fill"></div>
+                    <div id="vknob" class="vol-knob"></div>
+                </div>
+            </div>
+            <span id="vol-pct" class="vol-pct">90%</span>
+        </div>
+    </div>
+</div>
+<script src="/static/js/island.js"></script>
+</body>
+</html>

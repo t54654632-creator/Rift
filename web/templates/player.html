@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#0a0a0d">
+<title>Rift — Футуристичный музыкальный портал</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2300f5d4'/%3E%3Cstop offset='50%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%23d946ef'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23080912' stroke='url(%23g)' stroke-width='2.5'/%3E%3Cpolygon points='32,9 51,20 51,44 32,55 13,44 13,20' fill='%230d1020' stroke='%2367e8f9' stroke-width='2'/%3E%3Cpolygon points='20,44 29,18 34,18 26,44' fill='%2300f5d4'/%3E%3Cpolygon points='44,20 35,46 30,46 38,20' fill='%23d946ef'/%3E%3Cpolygon points='28,25 41,32 28,39 31,32' fill='%23ffffff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/css/player.css">
+</head>
+<body>
+<div id="warp-overlay" class="warp-overlay"></div>
+<div id="toast-stack" class="toast-stack"></div>
+
+<div class="app-shell">
+    <aside class="sidebar">
+        <div class="brand" onclick="navigate('home')">
+            <div class="rift-logo cyber-logo">
+                <svg width="38" height="38" viewBox="0 0 64 64" fill="none">
+                    <defs>
+                        <linearGradient id="riftCyberGrad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#00f5d4"/>
+                            <stop offset="50%" stop-color="#6366f1"/>
+                            <stop offset="100%" stop-color="#d946ef"/>
+                        </linearGradient>
+                    </defs>
+                    <rect x="2" y="2" width="60" height="60" rx="16" fill="#080912" stroke="url(#riftCyberGrad)" stroke-width="2.5"/>
+                    <path d="M14 23 A20 20 0 0 1 50 23" stroke="#00f5d4" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+                    <path d="M50 41 A20 20 0 0 1 14 41" stroke="#d946ef" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+                    <polygon points="32,11 49,21 49,43 32,53 15,43 15,21" fill="#0d1124" stroke="#67e8f9" stroke-width="1.8"/>
+                    <polygon points="21,44 29,19 34,19 26,44" fill="#00f5d4"/>
+                    <polygon points="43,20 35,45 30,45 38,20" fill="#d946ef"/>
+                    <polygon points="28,25 41,32 28,39 31,32" fill="#ffffff"/>
+                </svg>
+            </div>
+            <div>
+                <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
+                <div class="brand-tag">v8.0 · MODULAR</div>
+            </div>
+        </div>
+
+        <nav class="nav-group">
+            <button class="nav-item active" id="nav-home" onclick="navigate('home')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+                Главная
+            </button>
+            <button class="nav-item" id="nav-search" onclick="navigate('search')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
+                Поиск
+            </button>
+            <button class="nav-item" id="nav-library" onclick="navigate('library')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                Медиатека
+            </button>
+            <button class="nav-item ym-item" onclick="openWaveTunerModal()">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
+                Настроить волну
+            </button>
+        </nav>
+
+        <div class="ym-sidebar-section" id="ym-sidebar-section">
+            <div class="ym-sec-label">
+                <span>Яндекс Музыка</span>
+                <span id="ym-account-tag" style="color:var(--text-muted);font-weight:600;">320k</span>
+            </div>
+            <button class="nav-item ym-item" onclick="launchYmWave()">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
+                Моя волна
+            </button>
+            <button class="nav-item ym-item" id="nav-ym-likes" onclick="openYmLikesView(true)">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+                Любимые ЯМ
+            </button>
+            <button class="nav-item ym-item" id="nav-ym-chart" onclick="openYmChartView()">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+                Чарт ЯМ
+            </button>
+            <button class="nav-item ym-item" id="nav-ym-playlists" onclick="openYmPlaylistsView()">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M3 7h18M3 12h14M3 17h10"/></svg>
+                Плейлисты ЯМ
+            </button>
+        </div>
+
+        <div class="sidebar-lib">
+            <div class="sidebar-lib-head">
+                <span class="sidebar-lib-title">Локальная база</span>
+                <button class="sidebar-icon-btn" title="Создать плейлист" onclick="openCreatePlaylistModal()">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
+            </div>
+            <div class="sidebar-playlists" id="sidebar-playlists"></div>
+            <div class="sidebar-footer">
+                <button class="mini-action-btn" onclick="exportLibrary()">Экспорт JSON</button>
+                <button class="mini-action-btn" onclick="document.getElementById('import-file').click()">Импорт JSON</button>
+                <input type="file" id="import-file" accept=".json,application/json" style="display:none" onchange="importLibraryFile(event)">
+            </div>
+        </div>
+    </aside>
+
+    <main class="main-area">
+        <div class="dynamic-bg" id="dynamic-bg"></div>
+        <header class="topbar pywebview-drag-region" ondblclick="if(event.target===this) desktopWinAction('maximize')">
+            <div class="search-box">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
+                <input id="search-input" class="search-input" type="text" placeholder="Поиск: ЯМ, SoundCloud, YTM или ссылка soundcloud.com..." autocomplete="off">
+                <button id="search-clear" class="search-clear" onclick="clearSearch()">✕</button>
+            </div>
+            <div class="topbar-right">
+                <button class="btn-ghost island-on" id="btn-island-toggle" style="padding:7px 10px;font-size:12px;" onclick="toggleDesktopIsland()" title="Включить / скрыть Островок наверху экрана">
+                    <span>🏝 Островок</span>
+                </button>
+                <div class="theme-switch" id="theme-switch" role="radiogroup" aria-label="Выбор темы">
+                    <button type="button" class="theme-sw-opt active" id="theme-opt-oled" onclick="applyTheme('oled', true)" title="OLED — глубокий чёрный с неоновыми акцентами">OLED</button>
+                    <button type="button" class="theme-sw-opt" id="theme-opt-dark" onclick="applyTheme('dark', true)" title="Тёмная — очень тёмный минимализм">Тёмная</button>
+                </div>
+                <button class="btn-ghost" style="padding:7px 10px;font-size:12px;" onclick="openEqModal()" title="10-полосный эквалайзер (E)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                    <span>EQ</span>
+                </button>
+                <button class="btn-ghost" style="padding:8px 12px;" onclick="openSettingsModal()" title="Токены и настройки источников">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+                <button class="btn-ghost" style="padding:7px 11px;font-size:12px;" onclick="openWaveTunerModal()" title="Настроить Мою волну (Незнакомое, Любимое, Бодрое, по песне/артисту)">
+                    <span>🎛 Настроить</span>
+                </button>
+                <button class="wave-pill-btn" id="topbar-wave-btn" onclick="launchSmartWave()" title="Запустить Мою волну с выбранными настройками">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
+                    <span id="topbar-wave-label">Моя волна</span>
+                </button>
+                <div class="win-controls" id="win-controls">
+                    <button class="win-btn" onclick="desktopWinAction('minimize')" title="Свернуть">
+                        <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    </button>
+                    <button class="win-btn" onclick="desktopWinAction('maximize')" title="Развернуть / Восстановить">
+                        <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><rect x="2" y="2" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/></svg>
+                    </button>
+                    <button class="win-btn close" onclick="desktopWinAction('close')" title="Закрыть Rift">
+                        <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    </button>
+                </div>
+            </div>
+        </header>
+        <div class="main-scroll" id="main-content"></div>
+    </main>
+</div>
+
+<aside class="side-drawer" id="side-drawer">
+    <div class="drawer-head">
+        <div class="drawer-tabs">
+            <button class="drawer-tab active" id="dtab-lyrics" onclick="openDrawer('lyrics')">Текст песни</button>
+            <button class="drawer-tab" id="dtab-queue" onclick="openDrawer('queue')">Очередь</button>
+        </div>
+        <button class="ctrl-btn" onclick="closeDrawer()" aria-label="Закрыть">✕</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<footer class="player-bar">
+    <div class="player-left" onclick="openYmStage()" style="cursor:pointer;" title="Открыть экран прослушивания с текстом и обложкой (L)">
+        <img id="np-cover" class="np-cover" src="" alt="">
+        <div class="np-meta">
+            <div id="np-title" class="np-title">Портал Rift готов</div>
+            <div id="np-artist" class="np-artist">Выберите трек или включите Волну</div>
+            <div id="np-status" class="np-status"></div>
+        </div>
+        <button class="tr-act-btn wave-btn" title="Моя волна по этой песне" onclick="event.stopPropagation(); launchWaveByCurrentTrack()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
+        </button>
+        <button class="tr-act-btn" id="btn-np-dislike" title="Дизлайк — пропустить и больше не предлагать (D)" onclick="event.stopPropagation(); toggleCurrentDislike()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+        </button>
+        <button class="tr-act-btn" id="btn-np-like" title="Лайк" onclick="event.stopPropagation(); toggleCurrentLike()">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+        </button>
+    </div>
+
+    <div class="mobile-mini-ctrls">
+        <button class="ctrl-btn" onclick="event.stopPropagation(); togglePlay()">
+            <svg id="m-icon-play" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <svg id="m-icon-pause" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+        </button>
+        <button class="ctrl-btn" onclick="event.stopPropagation(); nextTrack()">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+        </button>
+    </div>
+
+    <div class="player-center">
+        <div class="ctrl-row">
+            <button class="ctrl-btn" id="btn-shuffle" title="Перемешать" onclick="toggleShuffle()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+            </button>
+            <button class="ctrl-btn" title="Предыдущий (Shift+←)" onclick="prevTrack()">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+            </button>
+            <button class="play-btn" title="Старт / Пауза (Space)" onclick="togglePlay()">
+                <svg id="d-icon-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <svg id="d-icon-pause" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+            </button>
+            <button class="ctrl-btn" title="Следующий (Shift+→)" onclick="nextTrack()">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+            </button>
+            <button class="ctrl-btn" id="btn-repeat" title="Повтор" onclick="toggleRepeat()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            </button>
+        </div>
+        <div class="wave-row">
+            <span id="time-cur" class="time-txt tabular">0:00</span>
+            <div id="waveform-desktop" class="waveform-scrubber" role="slider" aria-label="Волновой прогресс-бар"></div>
+            <span id="time-tot" class="time-txt right tabular">0:00</span>
+        </div>
+    </div>
+
+    <div class="player-right">
+        <button class="ctrl-btn" id="btn-eq" title="Эквалайзер (E)" onclick="openEqModal()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        </button>
+        <button class="ctrl-btn" id="btn-stage" title="Экран прослушивания + текст как в ЯМ (L)" onclick="toggleYmStage()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+        </button>
+        <button class="ctrl-btn" id="btn-lyrics" title="Боковая шторка текста" onclick="toggleDrawer('lyrics')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+        </button>
+        <button class="ctrl-btn" id="btn-queue" title="Очередь" onclick="toggleDrawer('queue')">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        </button>
+        <div class="vol-wrap">
+            <button class="ctrl-btn" id="btn-mute" title="Звук (M)" onclick="toggleMute()">
+                <svg id="vol-icon-on" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <svg id="vol-icon-off" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+            </button>
+            <input id="vol-slider" class="vol-slider" type="range" min="0" max="1" step="0.01" value="0.9">
+        </div>
+    </div>
+</footer>
+
+<nav class="mobile-nav">
+    <button class="m-nav-btn active" id="mnav-home" onclick="navigate('home')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+        Главная
+    </button>
+    <button class="m-nav-btn" id="mnav-search" onclick="navigate('search')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
+        Поиск
+    </button>
+    <button class="m-nav-btn" id="mnav-library" onclick="navigate('library')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        Медиатека
+    </button>
+</nav>
+
+<div class="fs-player" id="fs-player">
+    <div class="fs-glow"></div>
+    <div class="fs-head">
+        <button class="ctrl-btn" onclick="closeFullscreenPlayer()">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <span class="fs-pill">RIFT · NOW PLAYING</span>
+        <button class="ctrl-btn" onclick="openAddToPlaylistModal(getCurrentTrack())">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+    </div>
+    <div class="fs-cover-stage" id="fs-swipe-zone">
+        <img id="fs-cover" class="fs-cover" src="" alt="">
+    </div>
+    <div class="fs-info">
+        <div style="min-width:0;flex:1;">
+            <div id="fs-title" class="fs-title">Портал Rift</div>
+            <div id="fs-artist" class="fs-artist">Выберите трек</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:4px;">
+            <button class="tr-act-btn" id="btn-fs-dislike" onclick="toggleCurrentDislike()" title="Дизлайк">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+            </button>
+            <button class="tr-act-btn" id="btn-fs-like" onclick="toggleCurrentLike()" title="Лайк">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </button>
+        </div>
+    </div>
+    <div class="fs-wave-wrap">
+        <div id="waveform-mobile" class="waveform-scrubber"></div>
+        <div class="fs-times tabular">
+            <span id="fs-time-cur">0:00</span>
+            <span id="fs-time-tot">0:00</span>
+        </div>
+    </div>
+    <div class="fs-controls">
+        <button class="ctrl-btn" id="fs-shuffle" onclick="toggleShuffle()">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+        </button>
+        <button class="ctrl-btn" onclick="prevTrack()">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+        </button>
+        <button class="fs-play-big" onclick="togglePlay()">
+            <svg id="fs-icon-play" width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <svg id="fs-icon-pause" width="28" height="28" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+        </button>
+        <button class="ctrl-btn" onclick="nextTrack()">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+        </button>
+        <button class="ctrl-btn" id="fs-repeat" onclick="toggleRepeat()">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+        </button>
+    </div>
+    <div class="fs-bottom-actions">
+        <button class="btn-ghost" onclick="openDrawer('lyrics')">Текст песни</button>
+        <button class="btn-ghost" onclick="openDrawer('queue')">Очередь</button>
+    </div>
+</div>
+
+<div class="modal-bg" id="modal-create-pl" onclick="if(event.target===this) closeModal('modal-create-pl')">
+    <div class="modal-box">
+        <div class="modal-title">Новый плейлист</div>
+        <input id="pl-name-input" class="modal-input" type="text" placeholder="Название плейлиста" maxlength="80">
+        <input id="pl-desc-input" class="modal-input" type="text" placeholder="Описание (необязательно)" maxlength="200">
+        <div class="modal-actions">
+            <button class="btn-ghost" onclick="closeModal('modal-create-pl')">Отмена</button>
+            <button class="btn-primary" onclick="submitCreatePlaylist()">Создать</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal-bg" id="modal-add-pl" onclick="if(event.target===this) closeModal('modal-add-pl')">
+    <div class="modal-box">
+        <div class="modal-title">Добавить в плейлист</div>
+        <div class="pl-pick-list" id="pl-pick-list"></div>
+        <div class="modal-actions">
+            <button class="btn-ghost" onclick="closeModal('modal-add-pl')">Закрыть</button>
+            <button class="btn-primary" onclick="closeModal('modal-add-pl'); openCreatePlaylistModal()">+ Новый</button>
+        </div>
+    </div>
+</div>
+
+
+<!-- YANDEX MUSIC STYLE IMMERSIVE STAGE (AVATAR + LIVE CUE-APPEARING LYRICS) -->
+<div class="ym-stage" id="ym-stage">
+    <div class="ym-stage-bg"></div>
+    <div class="ym-stage-head pywebview-drag-region">
+        <div class="ym-stage-head-left">
+            <button class="ctrl-btn" onclick="closeYmStage()" title="Свернуть (Esc)">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <span class="vibe-chip" id="stage-source-pill">RIFT · LIVE LYRICS</span>
+        </div>
+        <div class="ym-stage-head-right">
+            <div class="lrc-offset-grp" title="Сдвиг текста: если спешит жми −, если отстаёт жми +">
+                <button class="lrc-off-btn" onclick="nudgeLyricOffset(-0.5)" title="Медленнее (−0.5 сек)">−</button>
+                <span id="lrc-offset-val" class="tabular" style="min-width:40px;text-align:center;cursor:pointer;" onclick="resetLyricOffset()" title="Сбросить сдвиг">0.0с</span>
+                <button class="lrc-off-btn" onclick="nudgeLyricOffset(0.5)" title="Быстрее (+0.5 сек)">+</button>
+            </div>
+            <button class="btn-ghost" style="padding:7px 10px;font-size:12px;" onclick="promptManualLyricsSearch()" title="Найти другой текст вручную (если название трека нестандартное)">
+                🔍 Текст
+            </button>
+            <button class="btn-ghost" style="padding:7px 11px;font-size:12px;color:var(--ym-accent);border-color:rgba(255,204,0,0.35);" onclick="launchWaveByCurrentTrack()" title="Запустить Мою волну по этому треку">
+                🌊 По треку
+            </button>
+            <button class="btn-ghost" style="padding:7px 11px;font-size:12px;color:var(--ym-accent);border-color:rgba(255,204,0,0.35);" onclick="launchWaveByCurrentArtist()" title="Запустить Мою волну по этому исполнителю">
+                🎤 По артисту
+            </button>
+            <button class="btn-ghost" id="btn-reveal-mode" style="padding:7px 11px;font-size:12px;" onclick="toggleLyricRevealMode()" title="Строки появляются точно в момент произнесения">
+                В такт: ВКЛ
+            </button>
+            <button class="btn-ghost" style="padding:7px 11px;font-size:12px;" onclick="openEqModal()">EQ</button>
+            <button class="btn-ghost" style="padding:7px 11px;font-size:12px;" onclick="closeYmStage()">Свернуть</button>
+            <div class="win-controls">
+                <button class="win-btn" onclick="desktopWinAction('minimize')" title="Свернуть">
+                    <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                </button>
+                <button class="win-btn" onclick="desktopWinAction('maximize')" title="Развернуть">
+                    <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><rect x="2" y="2" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/></svg>
+                </button>
+                <button class="win-btn close" onclick="desktopWinAction('close')" title="Закрыть Rift">
+                    <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                </button>
+            </div>
+        </div>
+    </div>
+    <div class="ym-stage-body">
+        <div class="ym-stage-left">
+            <div class="ym-avatar-wrap" id="ym-avatar-wrap">
+                <img id="stage-cover" class="ym-avatar-img" src="" alt="">
+            </div>
+            <div class="ym-stage-track-meta">
+                <div id="stage-title" class="ym-stage-title">Портал Rift</div>
+                <div id="stage-artist" class="ym-stage-artist">Выберите трек</div>
+            </div>
+            <div class="ym-stage-controls">
+                <div class="wave-row" style="max-width:100%;">
+                    <span id="stage-time-cur" class="time-txt tabular">0:00</span>
+                    <div id="waveform-stage" class="waveform-scrubber"></div>
+                    <span id="stage-time-tot" class="time-txt right tabular">0:00</span>
+                </div>
+                <div class="ym-stage-btns">
+                    <button class="ctrl-btn" id="stage-shuffle" onclick="toggleShuffle()" title="Перемешать без повторов">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+                    </button>
+                    <button class="ctrl-btn" onclick="prevTrack()">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+                    </button>
+                    <button class="ym-stage-play" onclick="togglePlay()">
+                        <svg id="st-icon-play" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                        <svg id="st-icon-pause" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                    </button>
+                    <button class="ctrl-btn" onclick="nextTrack()">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                    </button>
+                    <button class="tr-act-btn" id="btn-stage-dislike" onclick="toggleCurrentDislike()" title="Дизлайк и пропустить (D)">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+                    </button>
+                    <button class="tr-act-btn" id="btn-stage-like" onclick="toggleCurrentLike()" title="Лайк">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+                    </button>
+                </div>
+            </div>
+        </div>
+        <div class="ym-stage-lyrics-col reveal-cue" id="stage-lyrics-col">
+            <div class="empty-box" style="margin:auto;"><strong>Текст песни появится здесь</strong>Включите любой трек — строки будут проявляться точно в момент вокала.</div>
+        </div>
+    </div>
+</div>
+
+<!-- 10-BAND REAL-TIME WEB AUDIO EQUALIZER MODAL -->
+<div class="modal-bg" id="modal-eq" onclick="if(event.target===this) closeModal('modal-eq')">
+    <div class="eq-modal-box">
+        <div class="eq-top-row">
+            <div>
+                <div class="modal-title" style="margin-bottom:2px;">Эквалайзер Rift · 10 полос</div>
+                <div style="font-size:12px;color:var(--text-sub);">Реальный Web Audio DSP в реальном времени</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+                <button class="btn-primary" id="btn-eq-toggle" onclick="toggleEqEnabled()" style="padding:8px 16px;font-size:12.5px;">EQ: ВКЛ</button>
+                <button class="btn-ghost" onclick="applyEqPreset('flat')" style="padding:8px 14px;font-size:12.5px;">Сброс</button>
+                <button class="ctrl-btn" onclick="closeModal('modal-eq')">✕</button>
+            </div>
+        </div>
+        <canvas id="eq-viz" class="eq-viz-canvas" width="640" height="72"></canvas>
+        <div class="eq-presets" id="eq-presets"></div>
+        <div class="eq-bands-grid" id="eq-bands-grid"></div>
+        <div class="eq-preamp-row">
+            <span style="min-width:92px;font-weight:700;">Усиление: <b id="eq-preamp-val" style="color:#d946ef;">0 dB</b></span>
+            <input id="eq-preamp-slider" type="range" min="-6" max="6" step="0.5" value="0" oninput="setEqPreamp(this.value)">
+        </div>
+    </div>
+</div>
+
+<!-- IN-APP SETTINGS MODAL (YM + SOUNDCLOUD + YTM + DISCORD RPC) -->
+<div class="modal-bg" id="modal-settings" onclick="if(event.target===this) closeModal('modal-settings')">
+    <div class="modal-box" style="max-width:480px;">
+        <div class="modal-title">Настройки Rift</div>
+        <div style="font-size:12.5px;color:var(--text-sub);margin-bottom:12px;line-height:1.48;">
+            <b>SoundCloud</b> и <b>YouTube Music</b> работают сразу без токенов.<br>
+            Токен <b>Яндекс Музыки</b> открывает 320 кбит/с, Мою волну, чарт и любимые:
+        </div>
+        <label style="font-size:12px;font-weight:700;color:var(--ym-accent);display:block;margin-bottom:5px;">Яндекс Музыка Token <span id="set-ym-st" style="color:var(--text-muted);"></span></label>
+        <input id="set-ym-input" class="modal-input" type="password" placeholder="Вставьте токен ЯМ (или полную ссылку с access_token=...)">
+
+        <div style="border-top:1px solid var(--border);margin:14px 0 12px;padding-top:14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+                <div>
+                    <div style="font-size:13.5px;font-weight:800;color:var(--text);">Discord Rich Presence (Live)</div>
+                    <div id="set-rpc-st" style="font-size:11.5px;color:var(--text-sub);margin-top:2px;">Выключено</div>
+                </div>
+                <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;cursor:pointer;">
+                    <input id="set-rpc-enabled" type="checkbox" style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer;">
+                    <span>Вкл</span>
+                </label>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-sub);margin-bottom:8px;line-height:1.45;">
+                Показывает в реальном времени трек, артиста, обложку и полоску времени (как Spotify).<br>
+                Создай приложение <b>Rift</b> на <code>discord.com/developers/applications</code> и скопируй <b>Application ID</b>:
+            </div>
+            <input id="set-rpc-cid" class="modal-input" type="text" placeholder="Discord Application ID (например: 1312345678901234567)" style="margin-bottom:8px;">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                <span style="font-size:11.5px;color:var(--text-sub);white-space:nowrap;">Заголовок статуса:</span>
+                <select id="set-rpc-mode" class="modal-input" style="margin-bottom:0;padding:7px 10px;font-size:12.5px;background:#101018;color:var(--text);cursor:pointer;">
+                    <option value="app">Слушает Rift</option>
+                    <option value="artist">Слушает &lt;Исполнитель&gt;</option>
+                    <option value="track">Слушает &lt;Название трека&gt;</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="modal-actions">
+            <button class="btn-ghost" onclick="closeModal('modal-settings')">Закрыть</button>
+            <button class="btn-primary ym" onclick="saveSettingsTokens()">Сохранить и применить</button>
+        </div>
+    </div>
+</div>
+
+<!-- YANDEX MUSIC STYLE "НАСТРОИТЬ МОЮ ВОЛНУ" MODAL -->
+<div class="modal-bg" id="modal-wave-tuner" onclick="if(event.target===this) closeModal('modal-wave-tuner')">
+    <div class="wave-tuner-box">
+        <div class="eq-top-row" style="margin-bottom:14px;">
+            <div>
+                <div class="modal-title" style="margin-bottom:3px;color:var(--ym-accent);">Настроить Мою волну</div>
+                <div style="font-size:12px;color:var(--text-sub);" id="wt-active-desc">Точно как в Яндекс Музыке · 320 кбит/с</div>
+            </div>
+            <button class="ctrl-btn" onclick="closeModal('modal-wave-tuner')">✕</button>
+        </div>
+
+        <div class="wt-sec">
+            <div class="wt-label">По характеру</div>
+            <div class="wt-pills" id="wt-diversity-pills"></div>
+        </div>
+
+        <div class="wt-sec">
+            <div class="wt-label">Под настроение</div>
+            <div class="wt-pills" id="wt-mood-pills"></div>
+        </div>
+
+        <div class="wt-sec">
+            <div class="wt-label">По языку</div>
+            <div class="wt-pills" id="wt-lang-pills"></div>
+        </div>
+
+        <div class="wt-sec">
+            <div class="wt-label">По занятию, жанру и эпохе</div>
+            <div class="wt-pills" id="wt-station-pills"></div>
+        </div>
+
+        <div class="wt-sec" style="padding-top:12px;border-top:1px solid var(--border);">
+            <div class="wt-label">Волна по конкретной песне или исполнителю</div>
+            <div id="wt-current-seed-btns" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"></div>
+            <div class="wt-seed-row">
+                <input id="wt-seed-input" class="modal-input" type="text" placeholder="Например: madk1d, ДИНАСТИЯ, тёмный принц...">
+                <button class="btn-ghost" onclick="launchWaveByInput('artist')">🎤 По артисту</button>
+                <button class="btn-ghost" onclick="launchWaveByInput('track')">🌊 По песне</button>
+            </div>
+        </div>
+
+        <div class="modal-actions" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+            <button class="btn-ghost" onclick="resetWaveSettings()">Сбросить</button>
+            <button class="btn-primary ym" onclick="applyAndLaunchTunedWave()">▶ Запустить Мою волну</button>
+        </div>
+    </div>
+</div>
+
+<audio id="audio" preload="auto" playsinline></audio>
+<audio id="preload-audio" preload="auto" muted style="display:none"></audio>
+
+<script src="/static/js/player.js"></script>
+</body>
+</html>

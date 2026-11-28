@@ -1,5 +1,6 @@
-# Личные токены, конфиги и локальная база (НИКОГДА не коммитить!)
+# Личные токены, конфиги, логи и локальная база (НИКОГДА не коммитить!)
 ym_token.txt
+sc_token.txt
 discord_rpc.json
 deezer_arl.txt
 vk_token.txt
@@ -8,6 +9,7 @@ rift_library.db-wal
 rift_library.db-shm
 island_pos.json
 audio_cache/
+logs/
 
 # Виртуальные окружения Python
 .venv/
@@ -31,4 +33,3 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
-sc_token.txt
