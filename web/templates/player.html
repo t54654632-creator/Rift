@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0a0a0d">
 <title>Rift — Футуристичный музыкальный портал</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2300f5d4'/%3E%3Cstop offset='50%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%23d946ef'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23080912' stroke='url(%23g)' stroke-width='2.5'/%3E%3Cpolygon points='32,9 51,20 51,44 32,55 13,44 13,20' fill='%230d1020' stroke='%2367e8f9' stroke-width='2'/%3E%3Cpolygon points='20,44 29,18 34,18 26,44' fill='%2300f5d4'/%3E%3Cpolygon points='44,20 35,46 30,46 38,20' fill='%23d946ef'/%3E%3Cpolygon points='28,25 41,32 28,39 31,32' fill='%23ffffff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/css/player.css">
+<link rel="stylesheet" href="/static/css/player.css?v={{ app_version }}">
 </head>
 <body>
 <div id="warp-overlay" class="warp-overlay"></div>
@@ -35,7 +35,7 @@
             </div>
             <div>
                 <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
-                <div class="brand-tag">v8.1.5 · CROSS-PLATFORM</div>
+                <div class="brand-tag">v8.1.6 · CROSS-PLATFORM</div>
             </div>
         </div>
 
@@ -140,6 +140,16 @@
                 </div>
             </div>
         </header>
+        <div id="app-fallback-banner" class="app-fallback-banner" style="display:none;">
+            <div class="afb-text">
+                <strong>⚠ Резервный режим окна:</strong>
+                <span id="afb-reason-txt">Не удалось запустить встроенное окно WebView2. Для нативного окна и Островка установи Microsoft Edge WebView2 Runtime или распакуй архив заново (Свойства ZIP → Разблокировать).</span>
+            </div>
+            <div class="afb-actions">
+                <a class="afb-link" href="https://go.microsoft.com/fwlink/p/?LinkId=2124703" target="_blank" rel="noopener">Скачать WebView2</a>
+                <button type="button" class="afb-close" onclick="dismissFallbackBanner()" aria-label="Скрыть">✕</button>
+            </div>
+        </div>
         <div class="main-scroll" id="main-content"></div>
     </main>
 </div>
@@ -460,23 +470,28 @@
         <div class="preset-settings-block">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
                 <span style="font-size:12.5px;font-weight:800;color:var(--text);">Режим графики и анимаций</span>
-                <span id="set-preset-badge" style="font-size:11px;font-weight:700;color:var(--accent);">Качество</span>
+                <span id="set-preset-badge" style="font-size:11px;font-weight:700;color:var(--accent);">✨ Качество</span>
             </div>
             <div class="preset-grid" role="radiogroup" aria-label="Пресет производительности и качества">
                 <button type="button" class="preset-card" id="preset-card-performance" onclick="applyPerformancePreset('performance', true)">
                     <div class="preset-card-head">
                         <span class="preset-icon">⚡</span>
                         <span class="preset-name">Производительность</span>
+                        <span class="preset-check" id="preset-check-performance">✓</span>
                     </div>
-                    <div class="preset-desc">Лёгкие быстрые анимации, без размытия и тяжёлых теней, минимум CPU/GPU и расхода батареи.</div>
+                    <div class="preset-desc">Плоский интерфейс без blur и теней, быстрые переходы, минимум нагрузки на CPU/GPU и батарею.</div>
                 </button>
                 <button type="button" class="preset-card active" id="preset-card-quality" onclick="applyPerformancePreset('quality', true)">
                     <div class="preset-card-head">
                         <span class="preset-icon">✨</span>
                         <span class="preset-name">Качество</span>
+                        <span class="preset-check" id="preset-check-quality">✓</span>
                     </div>
-                    <div class="preset-desc">Плавные 60 FPS анимации, стекло (blur), адаптивный цвет обложки и полная предзагрузка треков.</div>
+                    <div class="preset-desc">Плавные 60 FPS анимации, размытое стекло (blur), адаптивный цвет обложки и предзагрузка треков.</div>
                 </button>
+            </div>
+            <div class="preset-warn-note">
+                ⚠ Применяется сразу и сохраняется автоматически. На слабых ПК или телефонах режим «Качество» может повышать расход батареи — при просадках FPS переключи на «Производительность».
             </div>
         </div>
         <div style="font-size:12.5px;color:var(--text-sub);margin-bottom:12px;line-height:1.48;">
@@ -570,6 +585,6 @@
 <audio id="audio" preload="auto" playsinline></audio>
 <audio id="preload-audio" preload="auto" muted style="display:none"></audio>
 
-<script src="/static/js/player.js"></script>
+<script src="/static/js/player.js?v={{ app_version }}"></script>
 </body>
 </html>

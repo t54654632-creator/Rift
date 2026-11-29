@@ -64,11 +64,18 @@ jobs:
             "--hidden-import", "yt_dlp",
             "--hidden-import", "yandex_music",
             "--hidden-import", "tkinter",
+            "--hidden-import", "bottle",
+            "--hidden-import", "proxy_tools",
+            "--hidden-import", "typing_extensions",
+            "--hidden-import", "cffi",
             "--collect-all", "webview",
+            "--collect-submodules", "webview",
             "--hidden-import", "webview",
             "--hidden-import", "clr",
             "--collect-all", "pythonnet",
-            "--collect-all", "clr_loader"
+            "--collect-submodules", "pythonnet",
+            "--collect-all", "clr_loader",
+            "--collect-submodules", "clr_loader"
           )
           if (Test-Path "rift_icon.ico") {
             $argsList += @("--icon", "rift_icon.ico", "--add-data", "rift_icon.ico;.")
@@ -76,9 +83,18 @@ jobs:
           $argsList += "rift_desktop.py"
           python -m PyInstaller @argsList
 
-      - name: Package portable ZIP
+      - name: Package portable ZIP (with Rift.exe.config for .NET unblock)
         shell: pwsh
         run: |
+          $exeConfig = @"
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <loadFromRemoteSources enabled="true"/>
+  </runtime>
+</configuration>
+"@
+          Set-Content -Path "dist/Rift/Rift.exe.config" -Value $exeConfig -Encoding UTF8
           if (Test-Path "rift_icon.ico") { Copy-Item "rift_icon.ico" "dist/Rift/" }
           if (Test-Path "ym_token.example.txt") { Copy-Item "ym_token.example.txt" "dist/Rift/ym_token.txt" }
           if (Test-Path "README.md") { Copy-Item "README.md" "dist/Rift/" }

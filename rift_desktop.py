@@ -519,25 +519,182 @@ def wait_for_server(port: int, timeout: float = 12.0) -> bool:
     return False
 
 
+
+_DOTNET_REMOTE_CFG_XML = """<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <loadFromRemoteSources enabled="true"/>
+  </runtime>
+</configuration>
+"""
+
+
+def _unblock_zone_identifiers() -> int:
+    """Снимает Windows Mark of the Web (:Zone.Identifier) с распакованных DLL/EXE,
+    чтобы .NET Framework (pythonnet / pywebview) не блокировал загрузку на чужих ПК."""
+    if sys.platform != "win32":
+        return 0
+    roots: list[str] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        roots.append(exe_dir)
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass and os.path.abspath(meipass) != os.path.abspath(exe_dir):
+            roots.append(meipass)
+    else:
+        roots.append(os.path.dirname(os.path.abspath(__file__)))
+
+    removed = 0
+    seen_dirs: set[str] = set()
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        norm = os.path.abspath(root).lower()
+        if norm in seen_dirs:
+            continue
+        seen_dirs.add(norm)
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in filenames:
+                if not fn.lower().endswith((".dll", ".pyd", ".exe", ".config")):
+                    continue
+                ads_path = os.path.join(dirpath, fn) + ":Zone.Identifier"
+                try:
+                    if os.path.exists(ads_path):
+                        os.remove(ads_path)
+                        removed += 1
+                except OSError:
+                    pass
+    if removed:
+        log.info("Снята блокировка Windows (Zone.Identifier) с %d файлов.", removed)
+    return removed
+
+
+def _ensure_dotnet_remote_sources_config() -> str:
+    """Гарантирует наличие Rift.exe.config с <loadFromRemoteSources enabled="true"/>."""
+    if sys.platform != "win32":
+        return ""
+    cfg_candidates: list[str] = []
+    if getattr(sys, "frozen", False):
+        cfg_candidates.append(sys.executable + ".config")
+    cfg_candidates.append(os.path.join(config.DATA_DIR, "Rift.exe.config"))
+    for path in cfg_candidates:
+        try:
+            if os.path.exists(path):
+                return path
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(_DOTNET_REMOTE_CFG_XML)
+            return path
+        except OSError:
+            continue
+    return ""
+
+
+def _has_webview2_runtime() -> bool:
+    """Проверяет, установлен ли Microsoft Edge WebView2 Runtime на ПК."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import winreg
+
+        guids = (
+            "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",  # Stable WebView2 Runtime
+            "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}",  # Beta
+            "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}",  # Dev
+            "{65C35B14-6C1D-4122-AC46-7148CC9D6497}",  # Canary
+        )
+        for guid in guids:
+            for hive, sub in (
+                (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{guid}"),
+                (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"),
+                (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"),
+            ):
+                try:
+                    with winreg.OpenKey(hive, sub) as k:
+                        pv, _ = winreg.QueryValueEx(k, "pv")
+                        if pv and str(pv) != "0.0.0.0":
+                            return True
+                except OSError:
+                    continue
+    except Exception as exc:
+        log.debug("Проверка реестра WebView2: %s", exc)
+
+    # Запасная проверка по типовым папкам установки WebView2
+    for base_dir in (
+        os.environ.get("ProgramFiles(x86)", ""),
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("LOCALAPPDATA", ""),
+    ):
+        if not base_dir:
+            continue
+        wv_dir = os.path.join(base_dir, "Microsoft", "EdgeWebView", "Application")
+        if os.path.isdir(wv_dir):
+            return True
+    return False
+
+
+def _show_desktop_warning_box(title: str, text: str) -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        MB_OK = 0x00000000
+        MB_ICONWARNING = 0x00000030
+        MB_SETFOREGROUND = 0x00010000
+        ctypes.windll.user32.MessageBoxW(None, text, title, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND)
+    except Exception:
+        pass
+
+
 def launch_browser_app_window(url: str) -> bool:
+    """Открывает Rift в изолированном окне приложения (без вкладок и адресной строки) через Edge/Chrome/Yandex/Brave/Opera."""
+    local_app = os.environ.get("LOCALAPPDATA") or ""
+    prog_files = os.environ.get("ProgramFiles") or r"C:\Program Files"
+    prog_x86 = os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"
+
     candidates = [
         shutil.which("msedge"),
+        os.path.join(prog_x86, "Microsoft", "Edge", "Application", "msedge.exe"),
+        os.path.join(prog_files, "Microsoft", "Edge", "Application", "msedge.exe"),
         shutil.which("chrome"),
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.join(prog_files, "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(prog_x86, "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(local_app, "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(local_app, "Yandex", "YandexBrowser", "Application", "browser.exe"),
+        os.path.join(prog_files, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+        os.path.join(local_app, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+        os.path.join(local_app, "Vivaldi", "Application", "vivaldi.exe"),
+        os.path.join(local_app, "Programs", "Opera", "opera.exe"),
+        os.path.join(local_app, "Programs", "Opera GX", "opera.exe"),
     ]
+
+    profile_dir = os.path.join(config.DATA_DIR, "app_window_profile")
+    try:
+        os.makedirs(profile_dir, exist_ok=True)
+    except OSError:
+        profile_dir = ""
+
     for exe in candidates:
         if exe and os.path.exists(exe):
+            cmd = [
+                exe,
+                f"--app={url}",
+                "--new-window",
+                "--window-size=1360,860",
+                "--force-dark-mode",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ]
+            if profile_dir:
+                cmd.append(f"--user-data-dir={profile_dir}")
             try:
                 subprocess.Popen(
-                    [exe, f"--app={url}", "--window-size=1360,860", "--force-dark-mode"],
+                    cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+                log.info("Открыто резервное окно приложения через %s", exe)
                 return True
-            except Exception:
+            except Exception as exc:
+                log.debug("Не удалось запустить %s: %s", exe, exc)
                 continue
     return False
 
@@ -1104,69 +1261,95 @@ def main() -> None:
         srv_thread.start()
         wait_for_server(port, timeout=12.0)
 
-    try:
-        import webview
+    # 1. Снимаем Mark of the Web (:Zone.Identifier) и создаём Rift.exe.config ДО загрузки .NET / pywebview!
+    _unblock_zone_identifiers()
+    _ensure_dotnet_remote_sources_config()
 
-        icon_path = _find_icon_path()
-
-        window = webview.create_window(
-            "Rift",
-            url=frameless_url,
-            width=1380,
-            height=870,
-            min_size=(960, 640),
-            resizable=True,
-            frameless=True,
-            easy_drag=False,
-            background_color="#000000",
-            text_select=True,
-            js_api=win_api,
-        )
-
-        island_win = webview.create_window(
-            "Rift Island",
-            url=island_url,
-            width=init_w,
-            height=init_h,
-            x=ix,
-            y=iy,
-            resizable=False,
-            frameless=True,
-            on_top=True,
-            easy_drag=False,
-            background_color="#05060b",
-            js_api=island_api,
-        )
-
-        win_api.bind(window, island_win)
-        island_api.bind(island_win)
-        active_window_ref[0] = window
-        rift.set_desktop_island_hook(island_api.set_visible)
-
-        try:
-            window.events.shown += lambda: apply_window_polish_async(window, "oled", retries=15)
-            window.events.closed += lambda: graceful_shutdown(window=None, island=island_win)
-            island_win.events.shown += lambda: island_api.init_shape_async()
-        except Exception as _exc:
-            log.debug("Игнорируемое исключение: %s", _exc)
-        apply_window_polish_async(window, "oled", retries=25)
-        island_api.init_shape_async()
-
-        start_kwargs = {"gui": "edgechromium"} if sys.platform == "win32" else {}
-        if os.path.exists(icon_path):
-            start_kwargs["icon"] = icon_path
-        try:
-            webview.start(**start_kwargs)
-        except Exception:
-            webview.start()
-        return
-    except Exception as exc:
-        log.warning("pywebview недоступен (%s) — запускаю окно Edge/Chrome + нативный Островок", exc)
-
-    if not launch_browser_app_window(base_url):
-        webbrowser.open(base_url)
+    fallback_reason = ""
+    if sys.platform == "win32" and not _has_webview2_runtime():
+        fallback_reason = "no_webview2"
+        log.warning("Microsoft Edge WebView2 Runtime не найден в системе — пропускаю mshtml и запускаю окно приложения.")
     else:
-        apply_window_polish_async(None, "oled", retries=35)
+        try:
+            import webview
+
+            icon_path = _find_icon_path()
+            storage_dir = os.path.join(config.DATA_DIR, "webview_data")
+            os.makedirs(storage_dir, exist_ok=True)
+            saved_theme = rift._load_ui_settings().get("theme", "oled")
+
+            window = webview.create_window(
+                "Rift",
+                url=frameless_url,
+                width=1380,
+                height=870,
+                min_size=(960, 640),
+                resizable=True,
+                frameless=True,
+                easy_drag=False,
+                background_color="#000000",
+                text_select=True,
+                js_api=win_api,
+            )
+
+            island_win = webview.create_window(
+                "Rift Island",
+                url=island_url,
+                width=init_w,
+                height=init_h,
+                x=ix,
+                y=iy,
+                resizable=False,
+                frameless=True,
+                on_top=True,
+                easy_drag=False,
+                background_color="#05060b",
+                js_api=island_api,
+            )
+
+            win_api.bind(window, island_win)
+            island_api.bind(island_win)
+            active_window_ref[0] = window
+            rift.set_desktop_island_hook(island_api.set_visible)
+
+            try:
+                window.events.shown += lambda: apply_window_polish_async(window, saved_theme, retries=15)
+                window.events.closed += lambda: graceful_shutdown(window=None, island=island_win)
+                island_win.events.shown += lambda: island_api.init_shape_async()
+            except Exception as _exc:
+                log.debug("Игнорируемое исключение: %s", _exc)
+            apply_window_polish_async(window, saved_theme, retries=25)
+            island_api.init_shape_async()
+
+            start_kwargs = {
+                "private_mode": False,
+                "storage_path": storage_dir,
+            }
+            if sys.platform == "win32":
+                start_kwargs["gui"] = "edgechromium"
+            if os.path.exists(icon_path):
+                start_kwargs["icon"] = icon_path
+
+            webview.start(**start_kwargs)
+            return
+        except Exception as exc:
+            fallback_reason = "webview_error"
+            log.exception("pywebview не удалось запустить (%s) — переключаюсь на изолированное окно приложения + Островок", exc)
+
+    # 2. Резервный режим: всегда стараемся открыть отдельное окно приложения (--app + свой профиль),
+    #    передавая ?app_fallback=1, чтобы показать пользователю предупреждение внутри окна.
+    fallback_url = f"{base_url}/?app_fallback=1&fb_reason={fallback_reason or 'webview_error'}"
+    if launch_browser_app_window(fallback_url):
+        apply_window_polish_async(None, rift._load_ui_settings().get("theme", "oled"), retries=35)
+    else:
+        _show_desktop_warning_box(
+            "Rift — Предупреждение запуска",
+            "На этом ПК не найден Microsoft Edge WebView2 Runtime и ни один Chromium-браузер "
+            "(Edge, Chrome, Яндекс Браузер, Brave, Opera).\n\n"
+            "Rift откроется в обычном браузере. Чтобы Rift запускался как полноценное настольное приложение "
+            "со встроенным окном, установи бесплатный Microsoft Edge WebView2 Runtime.",
+        )
+        webbrowser.open(fallback_url)
 
     tk_island = TkinterDynamicIsland(base_url)
     rift.set_desktop_island_hook(tk_island.set_visible)

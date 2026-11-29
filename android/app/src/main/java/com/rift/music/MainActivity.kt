@@ -96,8 +96,8 @@ class MainActivity : AppCompatActivity() {
                 mediaPlaybackRequiresUserGesture = false
                 allowFileAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                cacheMode = WebSettings.LOAD_DEFAULT
-                userAgentString = "$userAgentString RiftAndroid/8.1"
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                userAgentString = "$userAgentString RiftAndroid/8.1.6"
             }
             addJavascriptInterface(RiftAndroidBridge(), "RiftAndroid")
             webViewClient = object : WebViewClient() {

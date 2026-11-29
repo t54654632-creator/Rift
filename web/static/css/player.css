@@ -2784,3 +2784,188 @@ body.preset-performance .tr-act-btn.heart-pop {
         transform: translate3d(0, 4px, 0);
     }
 }
+
+
+/* ==============================================================================
+   RIFT v8.1.6 — CLEAR QUALITY VS PERFORMANCE (OLED + DARK) & FALLBACK BANNER
+   ============================================================================== */
+.preset-card {
+    touch-action: manipulation;
+    position: relative;
+}
+.preset-check {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 900;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transform: scale(0.6);
+    transition: opacity 160ms ease, transform 180ms var(--ease-spring);
+}
+.preset-card.active .preset-check {
+    opacity: 1;
+    transform: scale(1);
+    background: rgba(0, 245, 212, 0.2);
+    color: #00f5d4;
+}
+body.theme-dark .preset-card.active .preset-check {
+    background: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+}
+.preset-warn-note {
+    margin-top: 9px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-sub);
+    background: rgba(255, 204, 0, 0.06);
+    border: 1px solid rgba(255, 204, 0, 0.22);
+}
+body.theme-dark .preset-warn-note {
+    background: rgba(255, 255, 255, 0.035);
+    border-color: rgba(255, 255, 255, 0.09);
+}
+
+/* Fallback warning banner (PC app fallback mode) */
+.app-fallback-banner {
+    position: relative;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 16px;
+    background: linear-gradient(90deg, rgba(255, 204, 0, 0.14), rgba(255, 130, 0, 0.08));
+    border-bottom: 1px solid rgba(255, 204, 0, 0.34);
+    font-size: 12px;
+    line-height: 1.35;
+    color: #f8fafc;
+}
+.afb-text {
+    min-width: 0;
+    flex: 1;
+}
+.afb-text strong {
+    color: var(--ym-accent);
+    margin-right: 4px;
+}
+.afb-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.afb-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: var(--ym-accent);
+    color: #09090d;
+    font-size: 11.5px;
+    font-weight: 800;
+    text-decoration: none;
+    white-space: nowrap;
+}
+.afb-link:hover {
+    filter: brightness(1.08);
+}
+.afb-close {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+}
+.afb-close:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+
+/* Make Quality vs Performance unmistakably visible in BOTH OLED and Dark themes */
+body.theme-oled.preset-quality .topbar,
+body.theme-oled.preset-quality .ym-stage-head {
+    background: rgba(4, 5, 10, 0.66) !important;
+    backdrop-filter: blur(24px) saturate(150%) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(150%) !important;
+}
+body.theme-oled.preset-quality .player-bar,
+body.theme-oled.preset-quality .side-drawer,
+body.theme-oled.preset-quality .mobile-nav {
+    background: rgba(6, 7, 13, 0.72) !important;
+    backdrop-filter: blur(24px) saturate(150%) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(150%) !important;
+}
+body.theme-oled.preset-quality .dynamic-bg {
+    opacity: 0.56 !important;
+}
+
+body.theme-dark.preset-quality .topbar,
+body.theme-dark.preset-quality .ym-stage-head {
+    background: rgba(7, 7, 11, 0.72) !important;
+    backdrop-filter: blur(22px) saturate(135%) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(135%) !important;
+}
+body.theme-dark.preset-quality .player-bar,
+body.theme-dark.preset-quality .side-drawer,
+body.theme-dark.preset-quality .mobile-nav {
+    background: rgba(8, 8, 13, 0.76) !important;
+    backdrop-filter: blur(22px) saturate(135%) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(135%) !important;
+}
+body.theme-dark.preset-quality .dynamic-bg {
+    opacity: 0.24 !important;
+}
+body.theme-dark.preset-quality .ym-stage-bg {
+    opacity: 0.26 !important;
+}
+body.theme-dark.preset-quality .cards-grid .media-card {
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48) !important;
+}
+
+/* Performance mode: flat solid opaque surfaces, 0 blur, 0 glow, snappy instant UI */
+body.preset-performance {
+    --dur-fast: 0ms;
+    --dur-mid: 95ms;
+    --dur-slow: 130ms;
+}
+body.theme-oled.preset-performance .topbar,
+body.theme-oled.preset-performance .player-bar,
+body.theme-oled.preset-performance .side-drawer,
+body.theme-oled.preset-performance .mobile-nav,
+body.theme-oled.preset-performance .ym-stage-head {
+    background: #040407 !important;
+}
+body.theme-dark.preset-performance .topbar,
+body.theme-dark.preset-performance .player-bar,
+body.theme-dark.preset-performance .side-drawer,
+body.theme-dark.preset-performance .mobile-nav,
+body.theme-dark.preset-performance .ym-stage-head {
+    background: #040406 !important;
+}
+body.preset-performance .dynamic-bg,
+body.preset-performance .ym-stage-bg {
+    opacity: 0 !important;
+    display: none !important;
+}
+body.preset-performance .media-card,
+body.preset-performance .modal-bg .modal-box,
+body.preset-performance .modal-bg .eq-modal-box,
+body.preset-performance .modal-bg .wave-tuner-box,
+body.preset-performance .side-drawer,
+body.preset-performance .ym-stage,
+body.preset-performance .fs-player,
+body.preset-performance .toast {
+    will-change: auto !important;
+}

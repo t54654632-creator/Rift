@@ -14,7 +14,7 @@ import traceback
 
 APP_NAME = "Rift"
 APP_DISPLAY_NAME = "Rift Music Player"
-APP_VERSION = "8.0"
+APP_VERSION = "8.1.6"
 USER_DATA_FILES = (
     "ym_token.txt",
     "discord_rpc.json",
@@ -184,7 +184,7 @@ def main() -> int:
         run_cmd([py_exe, "-m", "pip", "install", "pywebview"], cwd=base_dir, quiet=True)
 
     if check_module(py_exe, "webview", base_dir):
-        wv_args += ["--collect-all", "webview", "--hidden-import", "webview"]
+        wv_args += ["--collect-all", "webview", "--collect-submodules", "webview", "--hidden-import", "webview", "--hidden-import", "bottle", "--hidden-import", "proxy_tools", "--hidden-import", "typing_extensions", "--hidden-import", "cffi"]
         for opt_mod, flag in (("clr", "--hidden-import"), ("pythonnet", "--collect-all"), ("clr_loader", "--collect-all")):
             if check_module(py_exe, opt_mod, base_dir):
                 wv_args += [flag, opt_mod]
@@ -270,6 +270,12 @@ def main() -> int:
         shutil.copytree(dist_dir, install_dir, dirs_exist_ok=True)
         if os.path.exists(ico_src):
             shutil.copy2(ico_src, os.path.join(install_dir, "rift_icon.ico"))
+        cfg_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<configuration><runtime><loadFromRemoteSources enabled="true"/></runtime></configuration>\n'
+        )
+        with open(os.path.join(install_dir, "Rift.exe.config"), "w", encoding="utf-8") as _cf:
+            _cf.write(cfg_xml)
 
         for fname in USER_DATA_FILES:
             src = os.path.join(backup_dir, fname)

@@ -158,11 +158,9 @@ function toast(msg, warn = false) {
     el.textContent = msg;
     stack.appendChild(el);
     setTimeout(() => {
-        el.style.opacity = '0';
-        el.style.transform = 'translateY(-6px)';
-        el.style.transition = 'all 0.25s ease';
-        setTimeout(() => el.remove(), 260);
-    }, 3200);
+        el.classList.add('leaving');
+        setTimeout(() => el.remove(), 280);
+    }, 3100);
 }
 
 function getCurrentTrack() {
@@ -171,15 +169,51 @@ function getCurrentTrack() {
         : null;
 }
 
+let currentPerfPreset = localStorage.getItem('rift_perf_preset_v1') === 'performance' ? 'performance' : 'quality';
+
+function isPerfMode() {
+    return currentPerfPreset === 'performance';
+}
+
 function triggerWarp() {
+    if (isPerfMode()) return;
     const el = document.getElementById('warp-overlay');
+    if (!el) return;
     el.classList.add('active');
-    setTimeout(() => el.classList.remove('active'), 320);
+    setTimeout(() => el.classList.remove('active'), 300);
+}
+
+function animateCoverSwap() {
+    if (isPerfMode()) return;
+    ['np-cover', 'stage-cover', 'fs-cover'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.remove('cover-swap-anim');
+        void el.offsetWidth;
+        el.classList.add('cover-swap-anim');
+    });
+}
+
+function animateViewTransition() {
+    if (isPerfMode()) return;
+    const main = document.getElementById('main-content');
+    if (!main) return;
+    main.classList.remove('view-enter');
+    void main.offsetWidth;
+    main.classList.add('view-enter');
+}
+
+function triggerHeartPop(el) {
+    if (!el || isPerfMode()) return;
+    el.classList.remove('heart-pop');
+    void el.offsetWidth;
+    el.classList.add('heart-pop');
 }
 
 function extractDominantColor(coverUrl) {
-    if (!coverUrl || coverUrl.startsWith('data:')) {
-        document.documentElement.style.setProperty('--dynamic-rgb', '30, 215, 96');
+    if (isPerfMode() || !coverUrl || coverUrl.startsWith('data:')) {
+        state.dynamicRgb = '0, 245, 212';
+        document.documentElement.style.setProperty('--dynamic-rgb', state.dynamicRgb);
         return;
     }
     const img = new Image();
@@ -486,6 +520,7 @@ async function playIndex(idx, isRetry = false) {
     document.getElementById('np-cover').src = cover;
     document.getElementById('fs-cover').src = cover;
     document.getElementById('stage-cover').src = cover;
+    if (!isRetry) animateCoverSwap();
     document.getElementById('np-title').textContent = track.title;
     document.getElementById('np-artist').textContent = track.artist;
     document.getElementById('fs-title').textContent = track.title;
@@ -562,13 +597,49 @@ async function prefetchNextTrack() {
         if (next.source === 'sc' && next.webpage_url) {
             params.set('url', next.webpage_url);
         }
+        if (isPerfMode()) {
+            params.set('meta_only', '1');
+        }
         const qs = params.toString() ? `?${params.toString()}` : '';
         fetch(`/api/prefetch/${encodeURIComponent(next.id)}${qs}`, { method: 'POST' }).catch(() => {});
     }, 4000);
 }
 
+let _smoothProgRaf = null;
+
+function stopSmoothProgressLoop() {
+    if (_smoothProgRaf) {
+        cancelAnimationFrame(_smoothProgRaf);
+        _smoothProgRaf = null;
+    }
+}
+
+function startSmoothProgressLoop() {
+    if (_smoothProgRaf || isPerfMode()) return;
+    const tick = () => {
+        if (isPerfMode() || audio.paused || document.hidden) {
+            _smoothProgRaf = null;
+            return;
+        }
+        const cur = audio.currentTime || 0;
+        const dur = audio.duration || 0;
+        if (!state.isSeeking && dur > 0 && isFinite(dur)) {
+            const t = getCurrentTrack();
+            if (!t || t.source !== 'radio') {
+                paintWaveform(cur / dur);
+            }
+        }
+        if (state.stageOpen || state.drawerMode === 'lyrics') {
+            syncKaraokeLyrics(cur);
+        }
+        _smoothProgRaf = requestAnimationFrame(tick);
+    };
+    _smoothProgRaf = requestAnimationFrame(tick);
+}
+
 audio.addEventListener('playing', () => {
     setPlayingState(true);
+    startSmoothProgressLoop();
     const t = getCurrentTrack();
     if (!t) return;
     const st = document.getElementById('np-status');
@@ -586,7 +657,7 @@ audio.addEventListener('progress', () => {
     } catch (e) {}
 });
 audio.addEventListener('waiting', () => { document.getElementById('np-status').textContent = 'Буферизация...'; });
-audio.addEventListener('pause', () => setPlayingState(false));
+audio.addEventListener('pause', () => { setPlayingState(false); stopSmoothProgressLoop(); });
 audio.addEventListener('timeupdate', () => {
     const cur = audio.currentTime || 0;
     const dur = audio.duration || 0;
@@ -1646,6 +1717,11 @@ async function toggleLikeTrack(track, btnEl = null) {
             btnEl.classList.toggle('liked', Boolean(data.liked));
             const svg = btnEl.querySelector('svg');
             if (svg) svg.setAttribute('fill', data.liked ? 'currentColor' : 'none');
+            if (data.liked) triggerHeartPop(btnEl);
+        }
+        if (data.liked && getCurrentTrack()?.id === track.id) {
+            triggerHeartPop(document.getElementById('btn-np-like'));
+            triggerHeartPop(document.getElementById('btn-stage-like'));
         }
         syncTrackRowVoteButtons(track.id);
         updateLikeIcons();
@@ -1969,6 +2045,7 @@ function navigate(view) {
     state.view = view;
     setActiveNav(view);
     renderSidebarPlaylists();
+    animateViewTransition();
     if (view === 'home') renderHomeView();
     else if (view === 'search') renderSearchView();
     else if (view === 'library') renderLibraryView();
@@ -2744,7 +2821,7 @@ function scrollChildToCenter(container, el) {
     const delta = (eRect.top + eRect.height / 2) - (cRect.top + cRect.height / 2);
     const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
     const targetTop = Math.max(0, Math.min(maxScroll, container.scrollTop + delta));
-    container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    container.scrollTo({ top: targetTop, behavior: isPerfMode() ? 'auto' : 'smooth' });
 }
 
 function syncKaraokeLyrics(curTime) {
@@ -2933,6 +3010,10 @@ function toggleYmStage() {
 let _stageLrcTimer = null;
 
 function startStageLyricSync() {
+    if (!isPerfMode()) {
+        startSmoothProgressLoop();
+        return;
+    }
     if (_stageLrcTimer) return;
     _stageLrcTimer = setInterval(() => {
         if (!state.stageOpen) {
@@ -2943,7 +3024,7 @@ function startStageLyricSync() {
         if (!document.hidden && !audio.paused) {
             syncKaraokeLyrics(audio.currentTime || 0);
         }
-    }, 120);
+    }, 180);
 }
 
 function stopStageLyricSync() {
@@ -3194,12 +3275,18 @@ function applyEqPreset(key) {
 }
 
 let _vizTimer = null;
+let _vizRaf = null;
 let _vizBins = null;
+let _vizSmooth = null;
 
 function stopVisualizerLoop() {
     if (_vizTimer) {
         clearInterval(_vizTimer);
         _vizTimer = null;
+    }
+    if (_vizRaf) {
+        cancelAnimationFrame(_vizRaf);
+        _vizRaf = null;
     }
     if (eqState.ctx && !isEqNonFlat()) {
         rewireEqGraph(false, false);
@@ -3207,7 +3294,7 @@ function stopVisualizerLoop() {
 }
 
 function startVisualizerLoop() {
-    if (_vizTimer) return;
+    if (_vizTimer || _vizRaf) return;
     const eqCanvas = document.getElementById('eq-viz');
     const eqCtx = eqCanvas ? eqCanvas.getContext('2d') : null;
     if (!eqCtx || !eqCanvas) return;
@@ -3218,34 +3305,63 @@ function startVisualizerLoop() {
         return g;
     })();
     const darkMonoFill = 'rgba(220, 224, 234, 0.72)';
+    const count = 28;
+    if (!_vizSmooth || _vizSmooth.length !== count) {
+        _vizSmooth = new Float32Array(count);
+    }
 
-    _vizTimer = setInterval(() => {
+    const drawFrame = (smoothBars) => {
         const eqOpen = document.getElementById('modal-eq')?.classList.contains('open');
-        if (document.hidden || !eqOpen) {
-            if (!eqOpen) stopVisualizerLoop();
-            return;
+        if (!eqOpen) {
+            stopVisualizerLoop();
+            return false;
         }
+        if (document.hidden) return true;
+
         const w = eqCanvas.width, h = eqCanvas.height;
         eqCtx.clearRect(0, 0, w, h);
         eqCtx.fillStyle = currentThemeId === 'dark' ? darkMonoFill : eqGradOled;
-        const count = 28;
         const barW = (w / count) - 3;
-        if (eqState.analyser && eqState.wiredAnalyser && !audio.paused) {
+        const hasAudio = Boolean(eqState.analyser && eqState.wiredAnalyser && !audio.paused);
+
+        if (hasAudio) {
             if (!_vizBins || _vizBins.length !== eqState.analyser.frequencyBinCount) {
                 _vizBins = new Uint8Array(eqState.analyser.frequencyBinCount);
             }
             eqState.analyser.getByteFrequencyData(_vizBins);
-            for (let i = 0; i < count; i++) {
-                const raw = (_vizBins[i % _vizBins.length] || 0) / 255;
-                const bh = Math.max(3, raw * (h - 6));
-                eqCtx.fillRect(i * (barW + 3) + 1, h - bh, barW, bh);
+        }
+
+        for (let i = 0; i < count; i++) {
+            const target = hasAudio ? ((_vizBins[i % _vizBins.length] || 0) / 255) : 0;
+            let level = target;
+            if (smoothBars) {
+                const prev = _vizSmooth[i] || 0;
+                level = target > prev ? (prev + (target - prev) * 0.42) : (prev * 0.86);
+                _vizSmooth[i] = level;
             }
-        } else {
-            for (let i = 0; i < count; i++) {
-                eqCtx.fillRect(i * (barW + 3) + 1, h - 3, barW, 3);
+            const bh = Math.max(3, level * (h - 6));
+            const x = i * (barW + 3) + 1;
+            const y = h - bh;
+            if (smoothBars && eqCtx.roundRect) {
+                eqCtx.beginPath();
+                eqCtx.roundRect(x, y, barW, bh, [3, 3, 0, 0]);
+                eqCtx.fill();
+            } else {
+                eqCtx.fillRect(x, y, barW, bh);
             }
         }
-    }, 55);
+        return true;
+    };
+
+    if (isPerfMode()) {
+        _vizTimer = setInterval(() => drawFrame(false), 75);
+    } else {
+        const rafTick = () => {
+            if (!drawFrame(true)) return;
+            _vizRaf = requestAnimationFrame(rafTick);
+        };
+        _vizRaf = requestAnimationFrame(rafTick);
+    }
 }
 
 // ==============================================================================
@@ -3273,6 +3389,7 @@ function renderDiscordRpcStatusText(d) {
 async function openSettingsModal() {
     const el = document.getElementById('set-ym-input');
     if (el) el.value = '';
+    syncPresetCardsUi();
     document.getElementById('modal-settings').classList.add('open');
     try {
         const [rTok, rRpc] = await Promise.all([
@@ -3381,6 +3498,61 @@ function applyTheme(themeId, notifyDesktop = true) {
     }
 }
 
+// ==============================================================================
+// PERFORMANCE / QUALITY PRESET ENGINE (v8.1.4)
+// ==============================================================================
+
+function syncPresetCardsUi() {
+    const isPerf = isPerfMode();
+    document.getElementById('preset-card-performance')?.classList.toggle('active', isPerf);
+    document.getElementById('preset-card-quality')?.classList.toggle('active', !isPerf);
+    const badge = document.getElementById('set-preset-badge');
+    if (badge) {
+        badge.textContent = isPerf ? '⚡ Производительность' : '✨ Качество';
+    }
+}
+
+function applyPerformancePreset(presetId, notifyUser = false, syncBackend = true) {
+    currentPerfPreset = presetId === 'performance' ? 'performance' : 'quality';
+    const isPerf = isPerfMode();
+    document.body.classList.toggle('preset-performance', isPerf);
+    document.body.classList.toggle('preset-quality', !isPerf);
+    try { localStorage.setItem('rift_perf_preset_v1', currentPerfPreset); } catch (e) {}
+    syncPresetCardsUi();
+    if (syncBackend) {
+        fetch('/api/settings/ui', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ preset: currentPerfPreset }),
+        }).catch(() => {});
+    }
+
+    // Переключаем циклы визуализации и 60 FPS скраббера на лету без перезагрузки!
+    if (isPerf) {
+        stopSmoothProgressLoop();
+        state.dynamicRgb = '0, 245, 212';
+        document.documentElement.style.setProperty('--dynamic-rgb', state.dynamicRgb);
+        if (state.stageOpen) startStageLyricSync();
+    } else {
+        stopStageLyricSync();
+        if (!audio.paused) startSmoothProgressLoop();
+        const cur = getCurrentTrack();
+        if (cur?.cover) extractDominantColor(cur.cover);
+    }
+
+    if (document.getElementById('modal-eq')?.classList.contains('open')) {
+        stopVisualizerLoop();
+        startVisualizerLoop();
+    }
+
+    pushPlayerStateToIsland(true);
+    if (notifyUser) {
+        toast(isPerf
+            ? 'Пресет: ⚡ Производительность (минимум нагрузки и батареи)'
+            : 'Пресет: ✨ Качество (60 FPS анимации, стекло и адаптивный цвет)');
+    }
+}
+
 audio.addEventListener('play', () => ensureEqAudioGraph());
 
 // ==============================================================================
@@ -3434,6 +3606,7 @@ function pushPlayerStateToIsland(force = false) {
         volume: Number(audio.volume ?? 0.9),
         muted: Boolean(audio.muted),
         theme: currentThemeId || 'oled',
+        preset: currentPerfPreset || 'quality',
     };
     try {
         if (window.RiftAndroid && typeof window.RiftAndroid.updateNowPlaying === 'function') {
@@ -3500,6 +3673,8 @@ async function toggleDesktopIsland() {
 
 document.addEventListener('visibilitychange', () => {
     document.body.classList.toggle('tab-hidden', document.hidden);
+    if (document.hidden) stopSmoothProgressLoop();
+    else if (!audio.paused && !isPerfMode()) startSmoothProgressLoop();
 });
 
 audio.addEventListener('playing', () => pushPlayerStateToIsland(true));
@@ -3514,10 +3689,56 @@ audio.addEventListener('loadedmetadata', () => {
 });
 runIslandCommandLoop();
 
-applyTheme(currentThemeId, true);
+async function syncUiSettingsFromServer() {
+    try {
+        const res = await fetch('/api/settings/ui');
+        if (!res.ok) return;
+        const d = await res.json();
+        const hasLocalTheme = Boolean(localStorage.getItem('rift_theme_v6'));
+        const hasLocalPreset = Boolean(localStorage.getItem('rift_perf_preset_v1'));
+        if (d.theme && (d.theme === 'dark' || d.theme === 'oled')) {
+            if (!hasLocalTheme || d.theme !== currentThemeId) {
+                applyTheme(d.theme, false);
+            }
+        }
+        if (d.preset && (d.preset === 'performance' || d.preset === 'quality')) {
+            if (!hasLocalPreset || d.preset !== currentPerfPreset) {
+                applyPerformancePreset(d.preset, false, false);
+            }
+        }
+    } catch (e) {}
+}
+
+function initFallbackBanner() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('app_fallback') !== '1') return;
+    if (sessionStorage.getItem('rift_fb_dismissed') === '1') return;
+    const banner = document.getElementById('app-fallback-banner');
+    const txt = document.getElementById('afb-reason-txt');
+    if (!banner) return;
+    const reason = params.get('fb_reason') || '';
+    if (txt) {
+        if (reason === 'no_webview2') {
+            txt.textContent = 'На этом ПК не найден Microsoft Edge WebView2 Runtime — Rift открыт в резервном окне. Установи WebView2 Runtime для нативного окна и Островка.';
+        } else {
+            txt.textContent = 'Встроенное окно WebView2 не запустилось (возможно, Windows заблокировала DLL из ZIP). Для нативного окна: Свойства ZIP → Разблокировать или установи WebView2 Runtime.';
+        }
+    }
+    banner.style.display = 'flex';
+}
+
+function dismissFallbackBanner() {
+    const banner = document.getElementById('app-fallback-banner');
+    if (banner) banner.style.display = 'none';
+    try { sessionStorage.setItem('rift_fb_dismissed', '1'); } catch (e) {}
+}
+
+applyTheme(currentThemeId, false);
+applyPerformancePreset(currentPerfPreset, false, false);
+initFallbackBanner();
 
 (async function init() {
-    await Promise.all([checkYmStatus(), fetchLibrary()]);
+    await Promise.all([syncUiSettingsFromServer(), checkYmStatus(), fetchLibrary()]);
     renderHomeView();
 })();
 

@@ -188,6 +188,7 @@ _player_live_state: dict = {
     "volume": 0.9,
     "muted": False,
     "theme": "oled",
+    "preset": "quality",
     "updated_at": 0.0,
 }
 _player_cmd_queue: deque = deque(maxlen=40)
@@ -286,6 +287,7 @@ def api_player_state():
                 "volume",
                 "muted",
                 "theme",
+                "preset",
             ):
                 if k in data:
                     _player_live_state[k] = data[k]
@@ -372,6 +374,7 @@ def api_desktop_theme():
             _desktop_theme_hook(theme)
         except Exception as exc:
             log.debug("desktop theme hook error: %s", exc)
+    _save_ui_settings(theme=theme)
     return jsonify({"ok": True, "theme": theme})
 
 
@@ -393,6 +396,63 @@ def api_desktop_window(action: str):
 # ==============================================================================
 # SETTINGS ROUTES (ATOMIC CONFIG WRITES)
 # ==============================================================================
+
+
+
+def _load_ui_settings() -> dict:
+    defaults = {"theme": "oled", "preset": "quality"}
+    try:
+        if os.path.exists(config.UI_SETTINGS_FILE):
+            with open(config.UI_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                t = str(raw.get("theme") or "oled").strip().lower()
+                p = str(raw.get("preset") or "quality").strip().lower()
+                defaults["theme"] = "dark" if t == "dark" else "oled"
+                defaults["preset"] = "performance" if p == "performance" else "quality"
+    except Exception as exc:
+        log.debug("Не удалось прочитать ui_settings.json: %s", exc)
+    return defaults
+
+
+def _save_ui_settings(theme: str | None = None, preset: str | None = None) -> dict:
+    cur = _load_ui_settings()
+    if theme is not None:
+        cur["theme"] = "dark" if str(theme).strip().lower() == "dark" else "oled"
+    if preset is not None:
+        cur["preset"] = "performance" if str(preset).strip().lower() == "performance" else "quality"
+    try:
+        config.atomic_write_json(config.UI_SETTINGS_FILE, cur)
+    except Exception as exc:
+        log.warning("Не удалось сохранить ui_settings.json: %s", exc)
+    return cur
+
+
+@app.route("/api/settings/ui", methods=["GET", "POST"])
+def api_settings_ui():
+    global _player_state_version
+    if request.method == "GET":
+        return jsonify(_load_ui_settings())
+    data = request.get_json(silent=True) or {}
+    saved = _save_ui_settings(theme=data.get("theme"), preset=data.get("preset"))
+    with _state_cond:
+        changed = False
+        if _player_live_state.get("theme") != saved["theme"]:
+            _player_live_state["theme"] = saved["theme"]
+            changed = True
+        if _player_live_state.get("preset") != saved["preset"]:
+            _player_live_state["preset"] = saved["preset"]
+            changed = True
+        if changed:
+            _player_state_version += 1
+            _player_live_state["ver"] = _player_state_version
+            _state_cond.notify_all()
+    if "theme" in data and _desktop_theme_hook is not None:
+        try:
+            _desktop_theme_hook(saved["theme"])
+        except Exception as exc:
+            log.debug("desktop theme hook error: %s", exc)
+    return jsonify({"ok": True, **saved})
 
 
 @app.route("/api/settings/tokens", methods=["GET", "POST"])
@@ -2937,7 +2997,7 @@ def api_library_import():
 @app.route("/island")
 def island_page():
     resp = Response(
-        render_template("island.html"),
+        render_template("island.html", app_version=APP_VERSION),
         mimetype="text/html",
         headers={"Cache-Control": "no-store"},
     )
@@ -2947,7 +3007,7 @@ def island_page():
 @app.route("/")
 def index():
     resp = Response(
-        render_template("player.html"),
+        render_template("player.html", app_version=APP_VERSION),
         mimetype="text/html",
         headers={"Cache-Control": "no-store"},
     )
@@ -2955,6 +3015,9 @@ def index():
 
 
 init_db()
+_boot_ui = _load_ui_settings()
+_player_live_state["theme"] = _boot_ui["theme"]
+_player_live_state["preset"] = _boot_ui["preset"]
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8000) -> None:
