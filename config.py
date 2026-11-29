@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 APP_NAME = "Rift"
-APP_VERSION = "8.0.3"
+APP_VERSION = "8.1.0"
 
 
 def _is_writable_dir(path: str) -> bool:
@@ -28,8 +28,17 @@ def _is_writable_dir(path: str) -> bool:
         return False
 
 
+IS_ANDROID = os.environ.get("RIFT_PLATFORM", "").strip().lower() == "android"
+
+
 def _resolve_dirs() -> tuple[str, str]:
     """Разделяет APP_DIR (шаблоны/статика, включая _MEIPASS) и DATA_DIR (БД, конфиги, логи)."""
+    env_data_dir = os.environ.get("RIFT_DATA_DIR", "").strip()
+    if env_data_dir:
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        os.makedirs(env_data_dir, exist_ok=True)
+        return app_dir, env_data_dir
+
     if getattr(sys, "frozen", False):
         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
         app_dir = getattr(sys, "_MEIPASS", exe_dir)

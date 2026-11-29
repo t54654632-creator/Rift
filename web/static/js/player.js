@@ -1924,7 +1924,18 @@ async function removeTrackFromPlaylist(playlistId, trackId) {
     } catch (e) {}
 }
 
-function exportLibrary() { window.location.href = '/api/library/export'; }
+async function exportLibrary() {
+    if (window.RiftAndroid && typeof window.RiftAndroid.shareExportedLibrary === 'function') {
+        try {
+            const res = await fetch('/api/library/export');
+            if (res.ok) {
+                window.RiftAndroid.shareExportedLibrary(await res.text());
+                return;
+            }
+        } catch (e) {}
+    }
+    window.location.href = '/api/library/export';
+}
 
 async function importLibraryFile(e) {
     const file = e.target.files?.[0];
@@ -3424,6 +3435,11 @@ function pushPlayerStateToIsland(force = false) {
         muted: Boolean(audio.muted),
         theme: currentThemeId || 'oled',
     };
+    try {
+        if (window.RiftAndroid && typeof window.RiftAndroid.updateNowPlaying === 'function') {
+            window.RiftAndroid.updateNowPlaying(JSON.stringify(payload));
+        }
+    } catch (e) {}
     fetch('/api/player/state', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3504,3 +3520,38 @@ applyTheme(currentThemeId, true);
     await Promise.all([checkYmStatus(), fetchLibrary()]);
     renderHomeView();
 })();
+
+// ==============================================================================
+// ANDROID APK BRIDGE (WebView + Native MediaSession + Back Button)
+// ==============================================================================
+const isAndroidApp = new URLSearchParams(window.location.search).get('android') === '1' || Boolean(window.RiftAndroid);
+if (isAndroidApp) {
+    document.body.classList.add('is-android');
+}
+
+window.riftHandleBack = function () {
+    const openModals = ['modal-wave-tuner', 'modal-settings', 'modal-eq', 'modal-add-pl', 'modal-create-pl'];
+    for (const id of openModals) {
+        if (document.getElementById(id)?.classList.contains('open')) {
+            closeModal(id);
+            return true;
+        }
+    }
+    if (state.drawerMode) {
+        closeDrawer();
+        return true;
+    }
+    if (state.stageOpen) {
+        closeYmStage();
+        return true;
+    }
+    if (document.getElementById('fs-player')?.classList.contains('open')) {
+        closeFullscreenPlayer();
+        return true;
+    }
+    if (state.view !== 'home') {
+        navigate('home');
+        return true;
+    }
+    return false;
+};

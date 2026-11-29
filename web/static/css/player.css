@@ -2139,3 +2139,36 @@ body.theme-dark .pl-pick-btn.in-pl {
     border-color: rgba(255, 255, 255, 0.28);
     background: rgba(255, 255, 255, 0.08);
 }
+
+/* ==================== ANDROID APK MODE (WebView + Chaquopy) ==================== */
+body.is-android #btn-island-toggle,
+body.is-android #win-controls,
+body.is-android .win-controls,
+body.is-android .discord-rpc-settings-block {
+    display: none !important;
+}
+body.is-android .topbar {
+    padding-top: max(10px, env(safe-area-inset-top));
+    gap: 6px;
+}
+body.is-android .topbar-right {
+    gap: 5px;
+}
+body.is-android .topbar-right .btn-ghost {
+    padding: 7px 9px !important;
+    font-size: 11.5px !important;
+}
+body.is-android .mobile-nav {
+    padding-bottom: env(safe-area-inset-bottom);
+    height: calc(56px + env(safe-area-inset-bottom));
+}
+body.is-android .player-bar {
+    bottom: calc(60px + env(safe-area-inset-bottom));
+}
+body.is-android .ym-stage-head {
+    padding-top: max(12px, env(safe-area-inset-top));
+    flex-wrap: wrap;
+}
+body.is-android .ym-stage-head-right {
+    flex-wrap: wrap;
+}

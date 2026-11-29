@@ -22,7 +22,23 @@ dist/
 *.spec
 *.zip
 *.exe
+*.apk
 !Rift_Setup.iss
+
+# Артефакты сборки Android / Gradle и автокопируемый бэкенд
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/release.keystore
+android/app/src/main/python/config.py
+android/app/src/main/python/logger.py
+android/app/src/main/python/db.py
+android/app/src/main/python/discord_rpc.py
+android/app/src/main/python/lyrics.py
+android/app/src/main/python/rift.py
+android/app/src/main/python/providers/
+android/app/src/main/python/web/
 
 # Кэш Python и IDE
 __pycache__/

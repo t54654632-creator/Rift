@@ -39,6 +39,11 @@ class DiscordRPCManager:
         self.enabled = False
         self.client_id = ""
         self.display_mode = "app"
+        if config.IS_ANDROID:
+            self._running = False
+            self._thread = None
+            return
+
         self._load_config()
 
         self._thread = threading.Thread(
