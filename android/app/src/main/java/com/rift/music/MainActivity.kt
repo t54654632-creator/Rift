@@ -206,8 +206,7 @@ class MainActivity : AppCompatActivity() {
         }
         val err = RiftPlaybackService.serverError.get()
         if (!err.isNullOrBlank()) {
-            splashStatus.text = "Ошибка запуска Python:
-$err"
+            splashStatus.text = "Ошибка запуска Python:\n$err"
             splashStatus.setTextColor(Color.parseColor("#FB7185"))
             return
         }

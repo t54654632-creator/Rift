@@ -30,7 +30,7 @@ android {
         !ksPass.isNullOrBlank() &&
         !ksAlias.isNullOrBlank() &&
         !ksKeyPass.isNullOrBlank() &&
-        file(ksPath).exists()
+        file(ksPath!!).exists()
 
     signingConfigs {
         if (hasReleaseKeystore) {
@@ -79,6 +79,10 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.12"
+        val pyBin = System.getenv("CHAQUOPY_PYTHON")
+        if (!pyBin.isNullOrBlank()) {
+            buildPython(pyBin)
+        }
         pip {
             install("flask>=3.0.0")
             install("waitress>=3.0.0")
