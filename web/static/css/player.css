@@ -2119,3 +2119,23 @@ body.theme-light .wave-tuner-box { background: #ffffff; color: #0f172a; }
     .track-row { grid-template-columns: 22px 42px 1fr auto auto; }
     .tr-act-btn.wave-btn { display: none; }
 }
+
+.pl-pick-sec {
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: var(--text-sub);
+    padding: 2px 2px 4px;
+}
+.pl-pick-btn.in-pl {
+    border-color: rgba(30, 215, 96, 0.55);
+    background: rgba(30, 215, 96, 0.11);
+}
+.pl-pick-btn.ym-pl-btn:hover {
+    border-color: var(--ym-accent);
+}
+body.theme-dark .pl-pick-btn.in-pl {
+    border-color: rgba(255, 255, 255, 0.28);
+    background: rgba(255, 255, 255, 0.08);
+}

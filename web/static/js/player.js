@@ -62,6 +62,10 @@ const state = {
     autoplayWave: true,
     waveSource: 'ytm',
     isLoadingWave: false,
+    pendingAutoPlayNext: false,
+    ymPlaylists: [],
+    ymPlaylistsLoaded: false,
+    playlistTrackMap: {},
     drawerMode: null,
     activePlaylistId: null,
     pendingTrackForPlaylist: null,
@@ -352,14 +356,29 @@ function updateLikeIcons() {
     });
 }
 
-function playQueue(tracks, startIndex = 0, waveSrc = null) {
+function playQueue(tracks, startIndex = 0, waveSrc = null, keepActiveWave = false) {
     if (!tracks || !tracks.length) return;
+    const safeStart = Math.max(0, Math.min(tracks.length - 1, startIndex || 0));
+    const startTrack = tracks[safeStart];
     if (waveSrc) state.waveSource = waveSrc;
-    else { const s = tracks[startIndex]?.source; state.waveSource = s === 'sc' ? 'sc' : (s === 'ym' && state.ymEnabled ? 'ym' : 'ytm'); }
+    else { const s = startTrack?.source; state.waveSource = s === 'sc' ? 'sc' : (s === 'ym' && state.ymEnabled ? 'ym' : 'ytm'); }
+    if (!keepActiveWave) {
+        // При ручном запуске трека/артиста/плейлиста сбрасываем старую волну,
+        // чтобы продолжение подбиралось под текущую музыку!
+        state.activeWave = {
+            mode: 'auto',
+            station: state.waveSettings.station || 'user:onyourwave',
+            label: '',
+            seedTrack: startTrack ? { ...startTrack } : null,
+            artistName: startTrack?.artist || '',
+            artistId: startTrack?.artist_id || '',
+        };
+    }
     state.queue = tracks.map(t => ({ ...t }));
     state.playedSinceBatch = 0;
+    state.pendingAutoPlayNext = false;
     state.currentIndex = -1;
-    playIndex(startIndex);
+    playIndex(safeStart);
     rebuildShuffleBag();
 }
 
@@ -496,17 +515,34 @@ async function playIndex(idx, isRetry = false) {
     recordHistory(track);
     prefetchNextTrack();
 
+    pushPlayerStateToIsland(true);
     if (state.drawerMode === 'queue') renderQueueDrawer();
     if (state.drawerMode === 'lyrics' || state.stageOpen) loadLyricsDrawer(track);
 
-    // Партия по 10 треков: после 5 прослушанных автоматически подгружаем ещё 10 уникальных треков!
+    // Держим постоянный запас минимум из 5 треков впереди — работает одинаково при пропусках,
+    // полном прослушивании и коротких выдачах по 1-3 трека!
     if (state.autoplayWave && track.source !== 'radio') {
-        const remainingUnplayed = state.queue.filter((t, i) => i > state.currentIndex && !state.playedIds.has(t.id)).length;
-        if (state.playedSinceBatch >= state.batchTriggerAfter || remainingUnplayed <= 4) {
+        const remainingAhead = countRemainingAhead();
+        if (remainingAhead < 5) {
             state.playedSinceBatch = 0;
             appendWaveTracks(track, false, state.batchSize);
         }
     }
+}
+
+function countRemainingAhead() {
+    if (state.shuffle) {
+        return state.shuffleBag.filter(i => {
+            const ct = state.queue[i];
+            return ct && i !== state.currentIndex && !state.dislikedSet.has(ct.id);
+        }).length;
+    }
+    let cnt = 0;
+    for (let i = state.currentIndex + 1; i < state.queue.length; i++) {
+        const ct = state.queue[i];
+        if (ct && !state.dislikedSet.has(ct.id)) cnt++;
+    }
+    return cnt;
 }
 
 let _prefetchTimer = null;
@@ -615,27 +651,38 @@ function togglePlay() {
 }
 
 function nextTrack() {
-    if (!state.queue.length) return;
+    if (!state.queue.length) {
+        if (state.autoplayWave) launchSmartWave();
+        return;
+    }
     if (state.shuffle) {
-        // Вытаскиваем случайный НЕПРОСЛУШАННЫЙ трек из колоды shuffleBag — никогда не повторяется!
         let nextIdx = -1;
         while (state.shuffleBag.length) {
             const cand = state.shuffleBag.pop();
             const ct = state.queue[cand];
-            if (ct && cand !== state.currentIndex && !state.playedIds.has(ct.id)) {
+            if (ct && cand !== state.currentIndex && !state.dislikedSet.has(ct.id) && !state.playedIds.has(ct.id)) {
                 nextIdx = cand;
                 break;
             }
         }
         if (nextIdx === -1) {
             rebuildShuffleBag();
-            if (state.shuffleBag.length) nextIdx = state.shuffleBag.pop();
+            while (state.shuffleBag.length) {
+                const cand = state.shuffleBag.pop();
+                const ct = state.queue[cand];
+                if (ct && cand !== state.currentIndex && !state.dislikedSet.has(ct.id)) {
+                    nextIdx = cand;
+                    break;
+                }
+            }
         }
         if (nextIdx !== -1) {
             playIndex(nextIdx);
             return;
         }
         if (state.autoplayWave) {
+            const st = document.getElementById('np-status');
+            if (st) st.textContent = 'Подбираю следующие треки...';
             appendWaveTracks(getCurrentTrack(), true, state.batchSize);
             return;
         }
@@ -647,12 +694,25 @@ function nextTrack() {
         }
         return;
     }
-    if (state.currentIndex + 1 < state.queue.length) {
-        playIndex(state.currentIndex + 1);
+
+    // Обычный порядок: ищем следующий недизлайкнутый трек в очереди
+    let nextIdx = -1;
+    for (let i = state.currentIndex + 1; i < state.queue.length; i++) {
+        const ct = state.queue[i];
+        if (ct && !state.dislikedSet.has(ct.id)) {
+            nextIdx = i;
+            break;
+        }
+    }
+    if (nextIdx !== -1) {
+        playIndex(nextIdx);
     } else if (state.autoplayWave) {
+        const st = document.getElementById('np-status');
+        if (st) st.textContent = 'Подбираю следующие треки...';
         appendWaveTracks(getCurrentTrack(), true, state.batchSize);
     } else if (state.repeatMode === 'all') {
-        playIndex(0);
+        const firstOk = state.queue.findIndex(t => t && !state.dislikedSet.has(t.id));
+        if (firstOk >= 0) playIndex(firstOk);
     }
 }
 
@@ -923,7 +983,7 @@ async function launchYmWave() {
                 artistName: '',
                 artistId: '',
             };
-            playQueue(data.tracks, 0, 'ym');
+            playQueue(data.tracks, 0, 'ym', true);
             toast(`${label} · ${data.tracks.length} свежих треков`);
         } else {
             toast(data.error || 'Не удалось запустить Мою волну ЯМ', true);
@@ -960,7 +1020,7 @@ async function launchWave(seedTrack = null) {
                 artistName: '',
                 artistId: '',
             };
-            playQueue(data.tracks, 0, 'ytm');
+            playQueue(data.tracks, 0, 'ytm', true);
             toast(`${label} · ${data.tracks.length} треков`);
         } else {
             toast(data.error || 'Не удалось запустить Волну', true);
@@ -996,7 +1056,7 @@ async function launchWaveByTrack(track) {
                 artistName: '',
                 artistId: '',
             };
-            playQueue(data.tracks, 0, data.source === 'sc' ? 'sc' : (data.source === 'ym' ? 'ym' : 'ytm'));
+            playQueue(data.tracks, 0, data.source === 'sc' ? 'sc' : (data.source === 'ym' ? 'ym' : 'ytm'), true);
             toast(`${state.activeWave.label} · ${data.tracks.length} треков`);
         } else {
             toast(data.error || 'Не удалось запустить волну по треку', true);
@@ -1033,7 +1093,7 @@ async function launchWaveByArtist(artistName, artistId = '') {
                 artistName: primary,
                 artistId: data.artist_id || artistId || '',
             };
-            playQueue(data.tracks, 0, data.source === 'ym' ? 'ym' : 'ytm');
+            playQueue(data.tracks, 0, data.source === 'ym' ? 'ym' : 'ytm', true);
             toast(`${state.activeWave.label} · ${data.tracks.length} треков`);
         } else {
             toast(data.error || 'Не удалось запустить волну по артисту', true);
@@ -1067,105 +1127,191 @@ function launchWaveByInput(kind) {
     }
 }
 
-async function appendWaveTracks(seedTrack, autoPlayNext = false, batchLimit = 10) {
-    if (state.isLoadingWave) return;
-    state.isLoadingWave = true;
+async function fetchWaveCandidatesByUrl(url) {
     try {
-        let data;
-        const excludeCsv = getExcludeCsv();
+        const res = await fetch(url);
+        if (!res.ok) return [];
+        const data = await res.json();
+        return Array.isArray(data.tracks) ? data.tracks : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+async function appendWaveTracks(seedTrack, autoPlayNext = false, batchLimit = 10) {
+    if (autoPlayNext) {
+        state.pendingAutoPlayNext = true;
+    }
+    if (state.isLoadingWave) {
+        // Не теряем запрос на переход к следующему треку — он сработает сразу по завершении текущей загрузки!
+        return;
+    }
+    state.isLoadingWave = true;
+
+    try {
         const ws = state.waveSettings;
-        const aw = state.activeWave || { mode: 'station', station: ws.station || 'user:onyourwave' };
-        const lastId = seedTrack?.id || state.queue[state.queue.length - 1]?.id || '';
+        const aw = state.activeWave || { mode: 'auto', station: ws.station || 'user:onyourwave' };
+        const effectiveSeed = seedTrack || getCurrentTrack() || state.queue[state.queue.length - 1] || null;
+        const lastId = effectiveSeed?.id || state.queue[state.queue.length - 1]?.id || '';
+        const strictExclude = getExcludeCsv();
+        // Мягкий exclude: только текущая очередь + дизлайки (без 260 старых playedIds из localStorage)
+        const softExcludeSet = new Set([...state.dislikedSet]);
+        state.queue.forEach(t => { if (t?.id) softExcludeSet.add(t.id); });
+        const softExclude = Array.from(softExcludeSet).slice(-140).join(',');
 
-        if (aw.mode === 'track' && aw.seedTrack) {
-            const params = new URLSearchParams({
-                track_id: aw.seedTrack.id || '',
-                title: aw.seedTrack.title || '',
-                artist: aw.seedTrack.artist || '',
-                diversity: ws.diversity || 'default',
-                mood_energy: ws.mood_energy || 'all',
-                language: ws.language || 'any',
-                queue: lastId,
-                limit: String(batchLimit),
-                exclude: excludeCsv,
-            });
-            const res = await fetch(`/api/wave/track?${params.toString()}`);
-            data = await res.json();
-        } else if (aw.mode === 'artist' && (aw.artistName || aw.artistId)) {
-            const params = new URLSearchParams({
-                artist: aw.artistName || '',
-                artist_id: aw.artistId || '',
-                diversity: ws.diversity || 'default',
-                mood_energy: ws.mood_energy || 'all',
-                language: ws.language || 'any',
-                queue: lastId,
-                limit: String(batchLimit),
-                exclude: excludeCsv,
-            });
-            const res = await fetch(`/api/wave/artist?${params.toString()}`);
-            data = await res.json();
-        } else if (state.waveSource === 'sc' && seedTrack && String(seedTrack.id || '').startsWith('sc_')) {
-            const params = new URLSearchParams({
-                track_id: seedTrack.id,
-                title: seedTrack.title || '',
-                artist: seedTrack.artist || '',
-                limit: String(batchLimit),
-                exclude: excludeCsv,
-            });
-            const res = await fetch(`/api/wave/track?${params.toString()}`);
-            data = await res.json();
-        } else if (state.waveSource === 'ym' && state.ymEnabled) {
-            const params = new URLSearchParams({
-                station: aw.station || ws.station || 'user:onyourwave',
-                diversity: ws.diversity || 'default',
-                mood_energy: ws.mood_energy || 'all',
-                language: ws.language || 'any',
-                queue: lastId,
-                limit: String(batchLimit),
-                exclude: excludeCsv,
-            });
-            const res = await fetch(`/api/ym/wave?${params.toString()}`);
-            data = await res.json();
-        } else {
-            const params = new URLSearchParams({
-                diversity: ws.diversity || 'default',
-                mood_energy: ws.mood_energy || 'all',
-                language: ws.language || 'any',
-                limit: String(batchLimit),
-                exclude: excludeCsv,
-            });
-            if (seedTrack) {
-                params.set('seed', seedTrack.id);
-                params.set('q', `${seedTrack.artist} ${seedTrack.title}`);
-            }
-            const res = await fetch(`/api/wave?${params.toString()}`);
-            data = await res.json();
-        }
-
-        const existing = new Set(state.queue.map(t => t.id));
+        const existingQueueIds = new Set(state.queue.map(t => t.id));
         const newIndices = [];
-        for (const t of data.tracks || []) {
-            if (!existing.has(t.id) && !state.playedIds.has(t.id)) {
+
+        const absorbTracks = (tracksList, allowPreviouslyPlayed = false) => {
+            let added = 0;
+            for (const t of tracksList || []) {
+                if (!t || !t.id) continue;
+                if (state.dislikedSet.has(t.id)) continue;
+                if (existingQueueIds.has(t.id)) continue;
+                if (!allowPreviouslyPlayed && state.playedIds.has(t.id)) continue;
                 const newIdx = state.queue.length;
                 state.queue.push(t);
-                existing.add(t.id);
+                existingQueueIds.add(t.id);
                 newIndices.push(newIdx);
+                added++;
+            }
+            return added;
+        };
+
+        // Формируем каскад источников:
+        // 1) Основной контекст (волна по треку / артисту / SC / ЯМ / YTM)
+        // 2) Автоматическое расширение на общую Мою волну ЯМ или YTM-радио по последнему треку,
+        //    если по конкретному артисту/песне вернулось мало треков (например, 0–3 штуки)
+        const buildUrls = (exclCsv) => {
+            const urls = [];
+            if (aw.mode === 'track' && (aw.seedTrack || effectiveSeed)) {
+                const st = aw.seedTrack || effectiveSeed;
+                urls.push(`/api/wave/track?${new URLSearchParams({
+                    track_id: st.id || '', title: st.title || '', artist: st.artist || '',
+                    diversity: ws.diversity || 'default', mood_energy: ws.mood_energy || 'all',
+                    language: ws.language || 'any', queue: lastId, limit: String(batchLimit), exclude: exclCsv,
+                }).toString()}`);
+            } else if (aw.mode === 'artist' && (aw.artistName || aw.artistId)) {
+                urls.push(`/api/wave/artist?${new URLSearchParams({
+                    artist: aw.artistName || '', artist_id: aw.artistId || '',
+                    diversity: ws.diversity || 'default', mood_energy: ws.mood_energy || 'all',
+                    language: ws.language || 'any', queue: lastId, limit: String(batchLimit), exclude: exclCsv,
+                }).toString()}`);
+            } else if (state.waveSource === 'sc' && effectiveSeed && String(effectiveSeed.id || '').startsWith('sc_')) {
+                urls.push(`/api/wave/track?${new URLSearchParams({
+                    track_id: effectiveSeed.id, title: effectiveSeed.title || '', artist: effectiveSeed.artist || '',
+                    limit: String(batchLimit), exclude: exclCsv,
+                }).toString()}`);
+            } else if (aw.mode === 'auto' && effectiveSeed) {
+                urls.push(`/api/wave/track?${new URLSearchParams({
+                    track_id: effectiveSeed.id || '', title: effectiveSeed.title || '', artist: effectiveSeed.artist || '',
+                    diversity: ws.diversity || 'default', mood_energy: ws.mood_energy || 'all',
+                    language: ws.language || 'any', queue: lastId, limit: String(batchLimit), exclude: exclCsv,
+                }).toString()}`);
+            }
+
+            // Фолбэк 1: Моя волна ЯМ (если подключена)
+            if (state.ymEnabled) {
+                urls.push(`/api/ym/wave?${new URLSearchParams({
+                    station: (aw.mode === 'station' && aw.station) ? aw.station : (ws.station || 'user:onyourwave'),
+                    diversity: ws.diversity || 'default', mood_energy: ws.mood_energy || 'all',
+                    language: ws.language || 'any', queue: lastId, limit: String(batchLimit), exclude: exclCsv,
+                }).toString()}`);
+            }
+
+            // Фолбэк 2: YTM-волна по последнему треку (работает всегда без токена!)
+            const ytmParams = new URLSearchParams({
+                diversity: ws.diversity || 'default', mood_energy: ws.mood_energy || 'all',
+                language: ws.language || 'any', limit: String(batchLimit), exclude: exclCsv,
+            });
+            if (effectiveSeed) {
+                ytmParams.set('seed', effectiveSeed.id || '');
+                ytmParams.set('q', `${effectiveSeed.artist || ''} ${effectiveSeed.title || ''}`.trim());
+            }
+            urls.push(`/api/wave?${ytmParams.toString()}`);
+            return Array.from(new Set(urls));
+        };
+
+        // Проход 1: строгий отбор (только треки, которых не было в playedIds)
+        const collectedFallbackPool = [];
+        for (const u of buildUrls(strictExclude)) {
+            const tracks = await fetchWaveCandidatesByUrl(u);
+            if (tracks.length) collectedFallbackPool.push(...tracks);
+            absorbTracks(tracks, false);
+            if (newIndices.length >= Math.min(5, batchLimit)) break;
+        }
+
+        // Проход 2: если старая история playedIds отсекла вообще всё — берём треки из уже собранных,
+        // которых нет в текущей очереди и дизлайках!
+        if (newIndices.length === 0 && collectedFallbackPool.length > 0) {
+            absorbTracks(collectedFallbackPool, true);
+        }
+
+        // Проход 3: если всё ещё 0 — повторяем запрос с мягким exclude (только текущая очередь + дизлайки)
+        if (newIndices.length === 0) {
+            for (const u of buildUrls(softExclude)) {
+                const tracks = await fetchWaveCandidatesByUrl(u);
+                absorbTracks(tracks, true);
+                if (newIndices.length > 0) break;
             }
         }
+
         if (newIndices.length > 0) {
-            for (let i = newIndices.length - 1; i > 0; i--) {
+            const bagAdd = [...newIndices];
+            for (let i = bagAdd.length - 1; i > 0; i--) {
                 const j = Math.floor(Math.random() * (i + 1));
-                [newIndices[i], newIndices[j]] = [newIndices[j], newIndices[i]];
+                [bagAdd[i], bagAdd[j]] = [bagAdd[j], bagAdd[i]];
             }
-            state.shuffleBag.unshift(...newIndices);
+            state.shuffleBag.unshift(...bagAdd);
             if (state.drawerMode === 'queue') renderQueueDrawer();
             prefetchNextTrack();
-            if (autoPlayNext) {
-                playIndex(state.shuffle ? newIndices[0] : (state.currentIndex + 1));
+        }
+    } catch (e) {
+    } finally {
+        const shouldAutoPlay = state.pendingAutoPlayNext;
+        state.pendingAutoPlayNext = false;
+        state.isLoadingWave = false;
+
+        if (shouldAutoPlay) {
+            let nextIdx = -1;
+            if (state.shuffle) {
+                while (state.shuffleBag.length) {
+                    const cand = state.shuffleBag.pop();
+                    const ct = state.queue[cand];
+                    if (ct && cand !== state.currentIndex && !state.dislikedSet.has(ct.id)) {
+                        nextIdx = cand;
+                        break;
+                    }
+                }
+            }
+            if (nextIdx === -1) {
+                for (let i = state.currentIndex + 1; i < state.queue.length; i++) {
+                    const ct = state.queue[i];
+                    if (ct && !state.dislikedSet.has(ct.id)) {
+                        nextIdx = i;
+                        break;
+                    }
+                }
+            }
+            // Последняя страховка: если сеть временно недоступна и новых треков не пришло,
+            // переходим на следующий доступный трек в очереди по кругу вместо мёртвой паузы
+            if (nextIdx === -1 && state.queue.length > 1) {
+                for (let step = 1; step < state.queue.length; step++) {
+                    const cand = (state.currentIndex + step) % state.queue.length;
+                    const ct = state.queue[cand];
+                    if (ct && !state.dislikedSet.has(ct.id)) {
+                        nextIdx = cand;
+                        break;
+                    }
+                }
+            }
+            if (nextIdx !== -1) {
+                playIndex(nextIdx);
+            } else {
+                toast('Не удалось подгрузить следующие треки — проверь сеть', true);
             }
         }
-    } catch (e) {}
-    finally { state.isLoadingWave = false; }
+    }
 }
 
 async function checkYmStatus() {
@@ -1173,6 +1319,7 @@ async function checkYmStatus() {
         const res = await fetch('/api/sources/status');
         const data = await res.json();
         state.ymEnabled = Boolean(data.ym?.enabled);
+        state.ymPlaylistsLoaded = false;
         state.ymAccount = data.ym?.account || '';
 
         const sec = document.getElementById('ym-sidebar-section');
@@ -1416,9 +1563,35 @@ async function fetchLibrary() {
         state.library = data;
         state.likedSet = new Set((data.likes || []).map(t => t.id));
         state.dislikedSet = new Set(data.dislikes || []);
+        state.playlistTrackMap = {};
+        for (const pl of data.playlists || []) {
+            state.playlistTrackMap[pl.id] = new Set(pl.track_ids || []);
+        }
         renderSidebarPlaylists();
         updateLikeIcons();
+        if (getCurrentTrack()) pushPlayerStateToIsland(true);
     } catch (e) {}
+}
+
+function syncTrackRowVoteButtons(trackId) {
+    if (!trackId) return;
+    const isLiked = state.likedSet.has(trackId);
+    const isDisliked = state.dislikedSet.has(trackId);
+    document.querySelectorAll('.track-row').forEach(row => {
+        if (row.dataset.tid !== trackId) return;
+        const likeBtn = row.querySelector('.tr-like-btn');
+        if (likeBtn) {
+            likeBtn.classList.toggle('liked', isLiked);
+            const svg = likeBtn.querySelector('svg');
+            if (svg) svg.setAttribute('fill', isLiked ? 'currentColor' : 'none');
+        }
+        const disBtn = row.querySelector('.tr-dislike-btn');
+        if (disBtn) {
+            disBtn.classList.toggle('disliked', isDisliked);
+            const svg = disBtn.querySelector('svg');
+            if (svg) svg.setAttribute('fill', isDisliked ? 'currentColor' : 'none');
+        }
+    });
 }
 
 function renderSidebarPlaylists() {
@@ -1461,14 +1634,22 @@ async function toggleLikeTrack(track, btnEl = null) {
             body: JSON.stringify({ track }),
         });
         const data = await res.json();
-        if (data.liked) { state.likedSet.add(track.id); toast(`В Любимых Rift: ${track.title}`); }
-        else { state.likedSet.delete(track.id); toast(`Удалено из Любимых: ${track.title}`); }
+        if (data.liked) {
+            state.likedSet.add(track.id);
+            state.dislikedSet.delete(track.id);
+            toast(`В Любимых Rift: ${track.title}`);
+        } else {
+            state.likedSet.delete(track.id);
+            toast(`Удалено из Любимых: ${track.title}`);
+        }
         if (btnEl) {
-            btnEl.classList.toggle('liked', data.liked);
+            btnEl.classList.toggle('liked', Boolean(data.liked));
             const svg = btnEl.querySelector('svg');
             if (svg) svg.setAttribute('fill', data.liked ? 'currentColor' : 'none');
         }
+        syncTrackRowVoteButtons(track.id);
         updateLikeIcons();
+        pushPlayerStateToIsland(true);
         await fetchLibrary();
         if (state.view === 'likes') renderLikesView();
     } catch (e) { toast('Не удалось обновить лайк', true); }
@@ -1500,8 +1681,9 @@ async function toggleDislikeTrack(track, btnEl = null) {
             const svg = btnEl.querySelector('svg');
             if (svg) svg.setAttribute('fill', data.disliked ? 'currentColor' : 'none');
         }
+        syncTrackRowVoteButtons(track.id);
         updateLikeIcons();
-        pushPlayerStateToIsland();
+        pushPlayerStateToIsland(true);
         // Если дизлайкнули текущий играющий трек — мгновенно перелистываем!
         if (data.disliked && getCurrentTrack()?.id === track.id) {
             nextTrack();
@@ -1551,31 +1733,172 @@ async function submitCreatePlaylist() {
     } catch (e) { toast('Ошибка создания плейлиста', true); }
 }
 
-function openAddToPlaylistModal(track) {
-    if (!track) return;
-    state.pendingTrackForPlaylist = track;
+function renderAddToPlaylistModalList() {
+    const track = state.pendingTrackForPlaylist;
     const list = document.getElementById('pl-pick-list');
-    const pls = state.library.playlists || [];
-    list.innerHTML = !pls.length
-        ? '<div style="color:var(--text-sub);font-size:13px;padding:8px 0;">Пока нет плейлистов — создайте первый кнопкой ниже.</div>'
-        : pls.map(p => `<button class="pl-pick-btn" onclick="addTrackToPlaylist(${p.id}, state.pendingTrackForPlaylist)"><span>${esc(p.name)}</span><span style="color:var(--text-sub);font-size:12px;">${p.track_count}</span></button>`).join('');
-    document.getElementById('modal-add-pl').classList.add('open');
+    const sub = document.getElementById('pl-pick-track-sub');
+    if (!list || !track) return;
+    if (sub) sub.textContent = `${track.title} — ${track.artist}`;
+
+    const localPls = state.library.playlists || [];
+    let html = '';
+
+    html += '<div class="pl-pick-sec">Локальные плейлисты Rift</div>';
+    if (!localPls.length) {
+        html += '<div style="color:var(--text-sub);font-size:12.5px;padding:4px 2px 8px;">Локальных плейлистов пока нет — введи название ниже и нажми «+ Создать».</div>';
+    } else {
+        html += localPls.map(p => {
+            const hasTrack = Boolean(state.playlistTrackMap[p.id]?.has(track.id));
+            return `
+                <button class="pl-pick-btn ${hasTrack ? 'in-pl' : ''}" onclick="toggleTrackInLocalPlaylist(${p.id})">
+                    <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${hasTrack ? '✓ ' : ''}${esc(p.name)}</span>
+                    <span style="color:${hasTrack ? 'var(--accent)' : 'var(--text-sub)'};font-size:12px;flex-shrink:0;margin-left:8px;">${hasTrack ? 'В плейлисте' : p.track_count}</span>
+                </button>
+            `;
+        }).join('');
+    }
+
+    if (state.ymEnabled) {
+        html += '<div class="pl-pick-sec" style="margin-top:10px;color:var(--ym-accent);">Плейлисты Яндекс Музыки</div>';
+        if (!state.ymPlaylistsLoaded) {
+            html += '<div style="color:var(--text-sub);font-size:12px;padding:4px 2px;">Загружаю плейлисты ЯМ...</div>';
+        } else if (!state.ymPlaylists.length) {
+            html += '<div style="color:var(--text-sub);font-size:12px;padding:4px 2px;">Плейлистов ЯМ пока нет.</div>';
+        } else {
+            html += state.ymPlaylists.map(p => `
+                <button class="pl-pick-btn ym-pl-btn" onclick="addTrackToYmPlaylist('${esc(p.kind)}', '${esc(p.title)}')">
+                    <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.title)}</span>
+                    <span style="color:var(--ym-accent);font-size:11.5px;flex-shrink:0;margin-left:8px;">ЯМ · ${p.track_count}</span>
+                </button>
+            `).join('');
+        }
+    }
+
+    list.innerHTML = html;
 }
 
-async function addTrackToPlaylist(playlistId, track) {
+async function openAddToPlaylistModal(track) {
+    if (!track || !track.id) {
+        toast('Сначала выберите или включите трек', true);
+        return;
+    }
+    state.pendingTrackForPlaylist = { ...track };
+    const qInp = document.getElementById('pl-quick-name');
+    if (qInp) qInp.value = '';
+    renderAddToPlaylistModalList();
+    document.getElementById('modal-add-pl').classList.add('open');
+
+    // Актуализируем список локальных плейлистов и (если подключена ЯМ) плейлистов Яндекс Музыки
+    await fetchLibrary();
+    if (state.ymEnabled && !state.ymPlaylistsLoaded) {
+        try {
+            const r = await fetch('/api/ym/playlists');
+            const d = await r.json();
+            if (Array.isArray(d.playlists)) {
+                state.ymPlaylists = d.playlists;
+                state.ymPlaylistsLoaded = true;
+            }
+        } catch (e) {}
+    }
+    if (document.getElementById('modal-add-pl')?.classList.contains('open')) {
+        renderAddToPlaylistModalList();
+    }
+}
+
+async function toggleTrackInLocalPlaylist(playlistId) {
+    const track = state.pendingTrackForPlaylist;
     if (!track) return;
+    const pl = (state.library.playlists || []).find(p => p.id === playlistId);
+    const plName = pl ? pl.name : 'плейлист';
+    const alreadyIn = Boolean(state.playlistTrackMap[playlistId]?.has(track.id));
+    if (alreadyIn) {
+        try {
+            const res = await fetch(`/api/playlists/${playlistId}/tracks`, {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ track_id: track.id }),
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            toast(`Убрано из «${plName}»: ${track.title}`);
+            await fetchLibrary();
+            renderAddToPlaylistModalList();
+            if (state.view === 'playlist' && state.activePlaylistId === playlistId) openPlaylistView(playlistId);
+        } catch (e) { toast('Не удалось убрать трек', true); }
+        return;
+    }
+    await addTrackToPlaylist(playlistId, track, false);
+}
+
+async function addTrackToPlaylist(playlistId, track, closeAfter = true) {
+    if (!track) return;
+    const pl = (state.library.playlists || []).find(p => p.id === playlistId);
+    const plName = pl ? pl.name : 'плейлист';
     try {
-        await fetch(`/api/playlists/${playlistId}/tracks`, {
+        const res = await fetch(`/api/playlists/${playlistId}/tracks`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ track }),
         });
-        closeModal('modal-add-pl');
-        state.pendingTrackForPlaylist = null;
-        toast(`Добавлено в плейлист: ${track.title}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
+        toast(`Добавлено в «${plName}»: ${track.title}`);
         await fetchLibrary();
+        if (closeAfter) {
+            closeModal('modal-add-pl');
+            state.pendingTrackForPlaylist = null;
+        } else {
+            renderAddToPlaylistModalList();
+        }
         if (state.view === 'playlist' && state.activePlaylistId === playlistId) openPlaylistView(playlistId);
-    } catch (e) { toast('Не удалось добавить трек', true); }
+    } catch (e) { toast(e.message || 'Не удалось добавить трек', true); }
+}
+
+async function addTrackToYmPlaylist(kind, title) {
+    const track = state.pendingTrackForPlaylist;
+    if (!track) return;
+    toast(`Добавляю в ЯМ «${title}»...`);
+    try {
+        const res = await fetch(`/api/ym/playlist/${encodeURIComponent(kind)}/tracks`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ track }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Не удалось добавить в плейлист ЯМ', true);
+            return;
+        }
+        const ymPl = state.ymPlaylists.find(p => String(p.kind) === String(kind));
+        if (ymPl) ymPl.track_count = (ymPl.track_count || 0) + 1;
+        renderAddToPlaylistModalList();
+        toast(`Добавлено в ЯМ «${title}»: ${track.title}`);
+    } catch (e) {
+        toast('Ошибка сети при добавлении в ЯМ', true);
+    }
+}
+
+async function quickCreateAndAddTrack() {
+    const inp = document.getElementById('pl-quick-name');
+    const name = (inp?.value || '').trim();
+    if (!name) return toast('Введите название нового плейлиста', true);
+    try {
+        const res = await fetch('/api/playlists', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, description: '' }),
+        });
+        const pl = await res.json();
+        if (!res.ok || pl.error) return toast(pl.error || 'Ошибка создания плейлиста', true);
+        if (inp) inp.value = '';
+        await fetchLibrary();
+        if (state.pendingTrackForPlaylist) {
+            await addTrackToPlaylist(pl.id, state.pendingTrackForPlaylist, false);
+        }
+        renderAddToPlaylistModalList();
+        if (state.view === 'library') renderLibraryView();
+    } catch (e) {
+        toast('Не удалось создать плейлист', true);
+    }
 }
 
 async function deletePlaylist(playlistId) {
@@ -1678,10 +2001,10 @@ function renderTrackListHtml(tracks, opts = {}) {
                 <button class="tr-act-btn wave-btn" title="Моя волна по исполнителю ${esc(t.artist)}" onclick="event.stopPropagation(); { const _t = getTrackFromList('${listKey}', ${i}); if (_t) launchWaveByArtist(_t.artist, _t.artist_id || ''); }">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
                 </button>
-                <button class="tr-act-btn ${state.dislikedSet.has(t.id) ? 'disliked' : ''}" title="Дизлайк" onclick="event.stopPropagation(); toggleDislikeTrack(getTrackFromList('${listKey}', ${i}), this)">
+                <button class="tr-act-btn tr-dislike-btn ${state.dislikedSet.has(t.id) ? 'disliked' : ''}" title="Дизлайк" onclick="event.stopPropagation(); toggleDislikeTrack(getTrackFromList('${listKey}', ${i}), this)">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="${state.dislikedSet.has(t.id) ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
                 </button>
-                <button class="tr-act-btn ${liked ? 'liked' : ''}" title="Лайк" onclick="event.stopPropagation(); toggleLikeTrack(getTrackFromList('${listKey}', ${i}), this)">
+                <button class="tr-act-btn tr-like-btn ${liked ? 'liked' : ''}" title="Лайк" onclick="event.stopPropagation(); toggleLikeTrack(getTrackFromList('${listKey}', ${i}), this)">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="${liked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
                 </button>
                 ${opts.playlistId ? `
@@ -2337,9 +2660,10 @@ function renderQueueDrawer() {
         body.innerHTML = '<div class="empty-box"><strong>Очередь пуста</strong>Включите трек или Волну.</div>';
         return;
     }
+    const ahead = countRemainingAhead();
     body.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-            <span style="font-size:11.5px;color:var(--text-sub);">Авто +10 (после 5): <b>${state.autoplayWave ? 'Вкл' : 'Выкл'}</b> · прослушано ${state.playedSinceBatch}/5</span>
+            <span style="font-size:11.5px;color:var(--text-sub);">Автоподбор: <b>${state.autoplayWave ? 'Вкл' : 'Выкл'}</b> · впереди ${ahead}</span>
             <button class="mini-action-btn" style="flex:0 0 auto;" onclick="state.autoplayWave=!state.autoplayWave; renderQueueDrawer();">Перекл.</button>
         </div>
         ${state.queue.map((t, i) => `
@@ -2349,6 +2673,9 @@ function renderQueueDrawer() {
                     <div class="queue-title">${esc(t.title)}</div>
                     <div class="queue-artist">${esc(t.artist)}</div>
                 </div>
+                <button class="tr-act-btn" title="В плейлист" onclick="event.stopPropagation(); openAddToPlaylistModal(state.queue[${i}])" style="width:28px;height:28px;flex-shrink:0;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
             </div>
         `).join('')}
     `;

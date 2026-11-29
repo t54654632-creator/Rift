@@ -159,7 +159,9 @@ function applySnap(st){
     const bl = document.getElementById('b-lik');
     bl.classList.toggle('liked', Boolean(st.liked));
     bl.querySelector('svg').setAttribute('fill', st.liked ? 'currentColor' : 'none');
-    document.getElementById('b-dis').classList.toggle('disliked', Boolean(st.disliked));
+    const bd = document.getElementById('b-dis');
+    bd.classList.toggle('disliked', Boolean(st.disliked));
+    bd.querySelector('svg').setAttribute('fill', st.disliked ? 'currentColor' : 'none');
 }
 
 async function stateLongPollLoop(){

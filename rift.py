@@ -1011,6 +1011,19 @@ def api_wave_by_track():
                 language=language,
                 max_per_artist=2,
             )
+            if len(tracks) < max(5, limit // 2):
+                pad_excl = set(excluded) | {t["id"] for t in tracks}
+                pad = fetch_ym_station_batch(
+                    client,
+                    station="user:onyourwave",
+                    limit=max(6, limit - len(tracks)),
+                    excluded=pad_excl,
+                    diversity=diversity,
+                    mood_energy=mood_energy,
+                    language=language,
+                    max_per_artist=2,
+                )
+                tracks = (tracks + pad)[:limit]
             if tracks:
                 return jsonify(
                     {
@@ -1080,6 +1093,19 @@ def api_wave_by_artist():
                 language=language,
                 max_per_artist=3,
             )
+            if len(tracks) < max(5, limit // 2):
+                pad_excl = set(excluded) | {t["id"] for t in tracks}
+                pad = fetch_ym_station_batch(
+                    client,
+                    station="user:onyourwave",
+                    limit=max(6, limit - len(tracks)),
+                    excluded=pad_excl,
+                    diversity=diversity,
+                    mood_energy=mood_energy,
+                    language=language,
+                    max_per_artist=2,
+                )
+                tracks = (tracks + pad)[:limit]
             if tracks:
                 return jsonify(
                     {
@@ -1218,6 +1244,57 @@ def api_ym_playlist_tracks(kind: str):
     except Exception as e:
         return jsonify({"tracks": [], "has_more": False, "error": f"Ошибка плейлиста ЯМ: {e}"}), 502
 
+
+
+@app.route("/api/ym/playlist/<kind>/tracks", methods=["POST"])
+def api_ym_playlist_add_track(kind: str):
+    """Добавляет трек в выбранный плейлист Яндекс Музыки (при необходимости находит трек в ЯМ)."""
+    client = get_ym_client()
+    if client is None:
+        return jsonify({"ok": False, "error": get_ym_error() or "Яндекс Музыка не подключена"}), 503
+    data = request.get_json(silent=True) or {}
+    track = data.get("track") or data
+    tid = str(track.get("id") or "").strip()
+    title = str(track.get("title") or "").strip()
+    artist = str(track.get("artist") or "").strip()
+
+    ym_tid = ""
+    ym_aid = ""
+    if tid.startswith("ym_"):
+        raw = tid[3:]
+        parts = raw.split(":")
+        ym_tid = parts[0].strip()
+        ym_aid = parts[1].strip() if len(parts) > 1 else ""
+        if ym_tid and not ym_aid:
+            try:
+                objs = client.tracks([ym_tid]) or []
+                if objs and getattr(objs[0], "albums", None):
+                    ym_aid = str(objs[0].albums[0].id)
+            except Exception as exc:
+                log.debug("Не удалось получить album_id ЯМ для %s: %s", ym_tid, exc)
+    else:
+        q = f"{artist} {title}".strip()
+        if q:
+            hits = search_ym_tracks(q, limit=3)
+            if hits:
+                raw = hits[0]["id"][3:]
+                parts = raw.split(":")
+                ym_tid = parts[0].strip()
+                ym_aid = parts[1].strip() if len(parts) > 1 else ""
+
+    if not ym_tid or not ym_aid:
+        return jsonify({"ok": False, "error": "Этот трек не найден в каталоге Яндекс Музыки — добавьте его в локальный плейлист Rift"}), 404
+
+    try:
+        pl = client.users_playlists(kind)
+        if isinstance(pl, list):
+            pl = pl[0]
+        rev = int(getattr(pl, "revision", 1) or 1)
+        client.users_playlists_insert_track(kind=kind, track_id=ym_tid, album_id=ym_aid, revision=rev)
+        return jsonify({"ok": True, "added": True, "kind": kind, "title": getattr(pl, "title", "Плейлист ЯМ")})
+    except Exception as e:
+        log.warning("Ошибка добавления трека в плейлист ЯМ %s: %s", kind, e)
+        return jsonify({"ok": False, "error": f"Не удалось добавить в плейлист ЯМ: {e}"}), 502
 
 
 @app.route("/api/ym/chart")
@@ -2511,6 +2588,11 @@ def api_library():
         ).fetchall()
 
         dislike_rows = conn.execute("SELECT track_id FROM dislikes ORDER BY added_at DESC").fetchall()
+        pt_rows = conn.execute("SELECT playlist_id, track_id FROM playlist_tracks").fetchall()
+
+    pl_track_map: dict[int, list[str]] = {}
+    for ptr in pt_rows:
+        pl_track_map.setdefault(int(ptr["playlist_id"]), []).append(str(ptr["track_id"]))
 
     return jsonify(
         {
@@ -2523,6 +2605,7 @@ def api_library():
                     "description": r["description"] or "",
                     "track_count": r["track_count"],
                     "cover": r["cover"] or "",
+                    "track_ids": pl_track_map.get(int(r["id"]), []),
                 }
                 for r in pl_rows
             ],
@@ -2560,6 +2643,15 @@ def api_toggle_like():
             cache_delete(_data_cache, "taste_for_you")
         except Exception as _exc:
             log.debug("Игнорируемое исключение: %s", _exc)
+    global _player_state_version
+    with _state_cond:
+        if _player_live_state.get("id") == tid:
+            _player_live_state["liked"] = liked
+            if liked:
+                _player_live_state["disliked"] = False
+            _player_state_version += 1
+            _player_live_state["ver"] = _player_state_version
+            _state_cond.notify_all()
     return jsonify({"liked": liked, "track_id": tid})
 
 
@@ -2600,6 +2692,15 @@ def api_toggle_dislike():
                     log.debug("Игнорируемое исключение: %s", _exc)
             _prefetch_pool.submit(_ym_dis)
 
+    global _player_state_version
+    with _state_cond:
+        if _player_live_state.get("id") == tid:
+            _player_live_state["disliked"] = disliked
+            if disliked:
+                _player_live_state["liked"] = False
+            _player_state_version += 1
+            _player_live_state["ver"] = _player_state_version
+            _state_cond.notify_all()
     return jsonify({"disliked": disliked, "track_id": tid})
 
 
