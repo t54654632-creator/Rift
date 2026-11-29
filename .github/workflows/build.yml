@@ -86,14 +86,14 @@ jobs:
       - name: Package portable ZIP (with Rift.exe.config for .NET unblock)
         shell: pwsh
         run: |
-          $exeConfig = @"
-<?xml version="1.0" encoding="utf-8"?>
-<configuration>
-  <runtime>
-    <loadFromRemoteSources enabled="true"/>
-  </runtime>
-</configuration>
-"@
+          $exeConfig = @(
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<configuration>'
+            '  <runtime>'
+            '    <loadFromRemoteSources enabled="true"/>'
+            '  </runtime>'
+            '</configuration>'
+          ) -join [Environment]::NewLine
           Set-Content -Path "dist/Rift/Rift.exe.config" -Value $exeConfig -Encoding UTF8
           if (Test-Path "rift_icon.ico") { Copy-Item "rift_icon.ico" "dist/Rift/" }
           if (Test-Path "ym_token.example.txt") { Copy-Item "ym_token.example.txt" "dist/Rift/ym_token.txt" }
