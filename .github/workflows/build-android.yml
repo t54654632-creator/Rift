@@ -49,15 +49,27 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Decode optional release keystore
+      - name: Prepare release signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
-            echo "ANDROID_KEYSTORE_PATH=$PWD/android/app/release.keystore" >> "$GITHUB_ENV"
+          KS_FILE="$PWD/android/app/release.keystore"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$SECRET_KS_PASS" ] && [ -n "$SECRET_KS_ALIAS" ] && [ -n "$SECRET_KEY_PASS" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+            echo "ANDROID_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$SECRET_KS_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$SECRET_KS_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
           else
-            echo "No release keystore secret set; using built-in debug signing."
+            # Генерируем полноценный RSA-ключ подписи (v1+v2+v3) вместо CN=Android Debug
+            keytool -genkeypair -v               -keystore "$KS_FILE"               -storepass "rift_release_2026"               -keypass "rift_release_2026"               -alias "rift"               -keyalg RSA               -keysize 2048               -validity 10000               -dname "CN=Rift Music, OU=Mobile, O=Rift, C=RU"
+            echo "ANDROID_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=rift_release_2026" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=rift" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=rift_release_2026" >> "$GITHUB_ENV"
           fi
 
       - name: Set up Gradle 8.11.1
@@ -67,12 +79,17 @@ jobs:
 
       - name: Build Android APK
         working-directory: android
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK signature and manifest (apksigner + aapt2)
+        run: |
+          SRC_APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$SRC_APK"
+          BT_DIR="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          echo "Using build-tools: $BT_DIR"
+          "$BT_DIR/apksigner" verify --verbose --print-certs "$SRC_APK"
+          "$BT_DIR/aapt2" dump badging "$SRC_APK" | head -n 20
 
       - name: Prepare APK artifact
         run: |
@@ -81,11 +98,7 @@ jobs:
             TAG="dev-${GITHUB_SHA:0:7}"
           fi
           APK_NAME="Rift-Android-${TAG}.apk"
-          SRC_APK="android/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$SRC_APK" ]; then
-            SRC_APK="$(find android/app/build/outputs/apk -name '*.apk' | head -n 1)"
-          fi
-          cp "$SRC_APK" "$APK_NAME"
+          cp "android/app/build/outputs/apk/release/app-release.apk" "$APK_NAME"
           ls -lh "$APK_NAME"
           echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
 

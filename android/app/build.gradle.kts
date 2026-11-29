@@ -12,12 +12,10 @@ android {
         applicationId = "com.rift.music"
         minSdk = 24
         targetSdk = 35
-        versionCode = 80100
-        versionName = "8.1.0"
+        versionCode = 80102
+        versionName = "8.1.2"
 
         ndk {
-            // Современные Android-смартфоны (64-bit ARM).
-            // При необходимости эмулятора ПК можно добавить "x86_64".
             abiFilters += listOf("arm64-v8a")
         }
     }
@@ -39,6 +37,9 @@ android {
                 storePassword = ksPass
                 keyAlias = ksAlias
                 keyPassword = ksKeyPass
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -50,7 +51,6 @@ android {
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
-                // Фолбэк на debug-подпись, чтобы APK из GitHub Releases устанавливался сразу без доп. секретов
                 signingConfigs.getByName("debug")
             }
             proguardFiles(
@@ -70,6 +70,11 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Сжимает .so внутри APK и включает extractNativeLibs=true:
+            // снимает ошибки выравнивания 16 КБ и уменьшает размер APK на Android 15/16 (Samsung One UI 7/8).
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
