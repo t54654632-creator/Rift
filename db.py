@@ -23,8 +23,50 @@ _hls_track_locks: dict[str, threading.Lock] = {}
 _audio_disk_lock = threading.Lock()
 _audio_prefetch_inflight: set[str] = set()
 
-_prefetch_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="rift-prefetch")
-_search_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="rift-search")
+class _ResilientPool:
+    """Обёртка над ThreadPoolExecutor, которая сама пересоздаёт пул после shutdown (критично для Android/Chaquopy)."""
+
+    def __init__(self, max_workers: int, thread_name_prefix: str):
+        self._max_workers = max_workers
+        self._prefix = thread_name_prefix
+        self._lock = threading.Lock()
+        self._pool: ThreadPoolExecutor | None = ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix=thread_name_prefix
+        )
+
+    def _ensure_unlocked(self) -> ThreadPoolExecutor:
+        if self._pool is None or getattr(self._pool, "_shutdown", False):
+            self._pool = ThreadPoolExecutor(
+                max_workers=self._max_workers, thread_name_prefix=self._prefix
+            )
+            log.info("Пересоздан рабочий пул %s (max_workers=%d)", self._prefix, self._max_workers)
+        return self._pool
+
+    def ensure_ready(self) -> None:
+        with self._lock:
+            self._ensure_unlocked()
+
+    def submit(self, fn, *args, **kwargs):
+        with self._lock:
+            pool = self._ensure_unlocked()
+            try:
+                return pool.submit(fn, *args, **kwargs)
+            except RuntimeError:
+                self._pool = ThreadPoolExecutor(
+                    max_workers=self._max_workers, thread_name_prefix=self._prefix
+                )
+                return self._pool.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = False, cancel_futures: bool = True) -> None:
+        with self._lock:
+            p = self._pool
+            self._pool = None
+        if p is not None:
+            p.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+_prefetch_pool = _ResilientPool(max_workers=3, thread_name_prefix="rift-prefetch")
+_search_pool = _ResilientPool(max_workers=4, thread_name_prefix="rift-search")
 
 
 def get_db() -> sqlite3.Connection:

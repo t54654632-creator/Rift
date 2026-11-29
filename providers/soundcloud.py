@@ -126,7 +126,11 @@ def get_sc_client_id(force_refresh: bool = False) -> str | None:
                     except Exception:
                         continue
         except Exception as _exc:
-            log.debug("Игнорируемое исключение: %s", _exc)
+            log.debug("SoundCloud client_id network error (сбрасываю сокеты): %s", _exc)
+            try:
+                HTTP_SESSION.close()
+            except Exception:
+                pass
 
         # Шаг 3: запасной client_id из yt-dlp (если установлен свежий yt-dlp)
         try:
@@ -162,7 +166,12 @@ def sc_api_get(path_or_url: str, params: dict | None = None, timeout: int = 8) -
             if r.status_code in (401, 403) and attempt == 0:
                 continue
             return None
-        except Exception:
+        except Exception as exc:
+            log.debug("SoundCloud api_get ошибка (attempt=%d): %s", attempt, exc)
+            try:
+                HTTP_SESSION.close()
+            except Exception:
+                pass
             if attempt == 1:
                 return None
     return None

@@ -38,14 +38,19 @@ def start_server(data_dir: str, preferred_port: int = 8000) -> int:
     """Настраивает Android-окружение, запускает Flask/Waitress на 127.0.0.1 и возвращает порт."""
     global _active_port, _server_started
     with _started_lock:
-        if _server_started and _active_port > 0 and _is_alive(_active_port):
-            return _active_port
-
         os.environ["RIFT_PLATFORM"] = "android"
         os.environ["RIFT_DATA_DIR"] = str(data_dir)
         os.makedirs(data_dir, exist_ok=True)
 
+        import db
         import rift  # noqa: E402 — импортируем строго после установки RIFT_DATA_DIR!
+
+        # Гарантируем, что рабочие пулы живы даже после перезапуска сервиса в том же процессе
+        db._search_pool.ensure_ready()
+        db._prefetch_pool.ensure_ready()
+
+        if _server_started and _active_port > 0 and _is_alive(_active_port):
+            return _active_port
 
         port = _pick_free_port(int(preferred_port or 8000))
         if not _is_alive(port):
@@ -82,13 +87,10 @@ def send_command(cmd: str) -> bool:
 
 
 def stop_server() -> None:
-    """Штатное завершение: очищает WAL SQLite (PRAGMA wal_checkpoint(TRUNCATE)) и останавливает пулы."""
-    global _server_started
+    """На Android сбрасываем WAL SQLite без убийства рабочих пулов (Waitress живёт пока жив процесс)."""
     try:
-        import rift
+        import db
 
-        rift.shutdown_backend()
+        db.close_db_cleanly()
     except Exception:
         pass
-    finally:
-        _server_started = False
