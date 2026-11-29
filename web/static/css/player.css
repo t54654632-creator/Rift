@@ -2248,9 +2248,539 @@ body.is-android .player-bar {
     bottom: calc(60px + env(safe-area-inset-bottom));
 }
 body.is-android .ym-stage-head {
-    padding-top: max(12px, env(safe-area-inset-top));
-    flex-wrap: wrap;
+    padding-top: max(10px, env(safe-area-inset-top));
 }
-body.is-android .ym-stage-head-right {
-    flex-wrap: wrap;
+
+
+/* ==============================================================================
+   RIFT v8.1.4 — SILKY GPU ANIMATIONS + PERFORMANCE / QUALITY PRESETS
+   ============================================================================== */
+
+:root {
+    --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-spring: cubic-bezier(0.22, 1.18, 0.36, 1);
+    --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+    --dur-fast: 170ms;
+    --dur-mid: 280ms;
+    --dur-slow: 420ms;
+}
+
+/* Preset Selector inside Settings Modal */
+.preset-settings-block {
+    padding-bottom: 14px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+}
+.preset-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+}
+.preset-card {
+    text-align: left;
+    padding: 11px 12px;
+    border-radius: 13px;
+    border: 1px solid var(--border-strong);
+    background: rgba(255, 255, 255, 0.035);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    transition: transform var(--dur-fast) var(--ease-smooth),
+                border-color var(--dur-fast) ease,
+                background var(--dur-fast) ease,
+                box-shadow var(--dur-mid) var(--ease-smooth);
+}
+.preset-card:hover {
+    background: var(--card-hover);
+    transform: translateY(-2px);
+}
+.preset-card:active {
+    transform: scale(0.97);
+}
+.preset-card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.preset-icon {
+    font-size: 14px;
+    line-height: 1;
+}
+.preset-name {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--text);
+}
+.preset-desc {
+    font-size: 11px;
+    line-height: 1.38;
+    color: var(--text-sub);
+}
+body.theme-oled .preset-card.active {
+    border-color: rgba(0, 245, 212, 0.72);
+    background: linear-gradient(145deg, rgba(0, 245, 212, 0.13), rgba(99, 102, 241, 0.1));
+    box-shadow: 0 0 18px rgba(0, 245, 212, 0.18), inset 0 0 14px rgba(0, 245, 212, 0.06);
+}
+body.theme-oled .preset-card.active .preset-name {
+    color: #00f5d4;
+}
+body.theme-dark .preset-card.active {
+    border-color: rgba(255, 255, 255, 0.34);
+    background: rgba(255, 255, 255, 0.09);
+    box-shadow: none;
+}
+body.theme-dark .preset-card.active .preset-name {
+    color: #ffffff;
+}
+@media (max-width: 480px) {
+    .preset-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* Smooth GPU-composited Modal open/close (replaces abrupt display:none snap) */
+.modal-bg {
+    display: flex !important;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity var(--dur-mid) var(--ease-smooth),
+                visibility var(--dur-mid) var(--ease-smooth);
+}
+.modal-bg.open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+}
+.modal-bg .modal-box,
+.modal-bg .eq-modal-box,
+.modal-bg .wave-tuner-box {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.955);
+    will-change: transform, opacity;
+    transition: transform var(--dur-mid) var(--ease-expo),
+                opacity var(--dur-mid) var(--ease-smooth);
+}
+.modal-bg.open .modal-box,
+.modal-bg.open .eq-modal-box,
+.modal-bg.open .wave-tuner-box {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+}
+
+/* Smooth View Transitions */
+@keyframes riftViewEnter {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 10px, 0);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+    }
+}
+#main-content.view-enter {
+    animation: riftViewEnter var(--dur-mid) var(--ease-expo) both;
+}
+
+/* Smooth Toast Entrance & Exit */
+@keyframes riftToastIn {
+    from {
+        opacity: 0;
+        transform: translate3d(24px, -4px, 0) scale(0.95);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+.toast {
+    animation: riftToastIn var(--dur-mid) var(--ease-spring) both;
+    transition: opacity var(--dur-fast) ease, transform var(--dur-mid) var(--ease-smooth);
+    will-change: transform, opacity;
+}
+.toast.leaving {
+    opacity: 0;
+    transform: translate3d(18px, -6px, 0) scale(0.95);
+}
+
+/* Tactile Spring Micro-interactions */
+.nav-item,
+.pl-nav-item,
+.btn-primary,
+.btn-ghost,
+.wave-pill-btn,
+.portal-cta,
+.filter-pill,
+.wt-pill,
+.ctrl-btn,
+.play-btn,
+.tr-act-btn,
+.pl-pick-btn,
+.mini-action-btn,
+.theme-sw-opt,
+.m-nav-btn,
+.eq-preset-btn,
+.lrc-off-btn {
+    transition: transform var(--dur-fast) var(--ease-spring),
+                background var(--dur-fast) ease,
+                color var(--dur-fast) ease,
+                border-color var(--dur-fast) ease,
+                box-shadow var(--dur-mid) var(--ease-smooth),
+                filter var(--dur-fast) ease;
+}
+.btn-primary:active,
+.btn-ghost:active,
+.wave-pill-btn:active,
+.portal-cta:active,
+.filter-pill:active,
+.wt-pill:active,
+.ctrl-btn:active,
+.play-btn:active,
+.tr-act-btn:active,
+.pl-pick-btn:active,
+.m-nav-btn:active,
+.eq-preset-btn:active {
+    transform: scale(0.93);
+}
+.nav-item:active,
+.pl-nav-item:active {
+    transform: scale(0.975);
+}
+
+/* Smooth Cards + Subtle Cover Zoom + Spring Play FAB */
+.media-card {
+    transition: transform var(--dur-mid) var(--ease-expo),
+                background var(--dur-fast) ease,
+                border-color var(--dur-mid) ease,
+                box-shadow var(--dur-mid) var(--ease-smooth);
+    will-change: transform;
+}
+.media-card:hover {
+    transform: translate3d(0, -4px, 0) scale(1.012);
+}
+.media-card:active {
+    transform: translate3d(0, -1px, 0) scale(0.982);
+}
+.media-card-img {
+    transition: transform var(--dur-slow) var(--ease-expo);
+    will-change: transform;
+}
+.media-card:hover .media-card-img {
+    transform: scale(1.055);
+}
+.card-play-fab {
+    transform: translate3d(0, 10px, 0) scale(0.86);
+    transition: opacity var(--dur-mid) var(--ease-smooth),
+                transform var(--dur-mid) var(--ease-spring),
+                filter var(--dur-fast) ease;
+    will-change: transform, opacity;
+}
+.media-card:hover .card-play-fab {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+}
+.card-play-fab:hover {
+    transform: translate3d(0, 0, 0) scale(1.08) !important;
+}
+
+/* Smooth Track Rows & Heart Pop */
+.track-row {
+    transition: background var(--dur-fast) ease,
+                border-color var(--dur-fast) ease,
+                transform var(--dur-fast) var(--ease-smooth);
+}
+.track-row:active {
+    transform: scale(0.992);
+}
+@keyframes riftHeartPop {
+    0%   { transform: scale(1); }
+    40%  { transform: scale(1.32); }
+    72%  { transform: scale(0.9); }
+    100% { transform: scale(1); }
+}
+.tr-act-btn.heart-pop {
+    animation: riftHeartPop 360ms var(--ease-spring);
+}
+
+/* Cover Swap Smooth Pop */
+@keyframes riftCoverSwap {
+    0%   { opacity: 0.45; transform: scale(0.93); }
+    100% { opacity: 1; transform: scale(1); }
+}
+.cover-swap-anim {
+    animation: riftCoverSwap 340ms var(--ease-expo);
+}
+
+/* Silky Drawer, Stage & Fullscreen Player Transitions */
+.side-drawer {
+    transition: transform var(--dur-slow) var(--ease-expo),
+                opacity var(--dur-mid) var(--ease-smooth);
+    will-change: transform;
+}
+.ym-stage {
+    transition: opacity var(--dur-slow) var(--ease-smooth),
+                transform var(--dur-slow) var(--ease-expo);
+    will-change: transform, opacity;
+}
+.fs-player {
+    transition: transform var(--dur-slow) var(--ease-expo);
+    will-change: transform;
+}
+.ym-lrc-line {
+    transition: opacity 380ms var(--ease-smooth),
+                filter 380ms var(--ease-smooth),
+                color 260ms ease,
+                transform 400ms var(--ease-expo),
+                background 260ms ease,
+                text-shadow 260ms ease;
+}
+
+/* ==================== PRESET: QUALITY (КАЧЕСТВО) ==================== */
+body.preset-quality .topbar,
+body.preset-quality .player-bar,
+body.preset-quality .side-drawer,
+body.preset-quality .mobile-nav {
+    backdrop-filter: blur(22px) saturate(135%);
+    -webkit-backdrop-filter: blur(22px) saturate(135%);
+}
+body.preset-quality .modal-bg {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+body.preset-quality .dynamic-bg {
+    transition: background 900ms ease, opacity 500ms ease;
+}
+body.preset-quality .ym-stage-lyrics-col.reveal-cue .ym-lrc-line.next-up {
+    filter: blur(1.3px);
+}
+body.preset-quality .ym-stage-lyrics-col.reveal-cue .ym-lrc-line.future {
+    filter: blur(3px);
+}
+@keyframes riftCoverBreathe {
+    0%, 100% { transform: scale(1); }
+    50%      { transform: scale(1.022); }
+}
+body.preset-quality.is-playing:not(.tab-hidden) .ym-stage.open .ym-avatar-wrap {
+    animation: riftCoverBreathe 4.6s ease-in-out infinite;
+}
+@keyframes riftAmbientPulse {
+    0%, 100% { opacity: 0.44; transform: scale(1); }
+    50%      { opacity: 0.62; transform: scale(1.04); }
+}
+body.preset-quality.theme-oled.is-playing:not(.tab-hidden) .ym-stage.open .ym-stage-bg {
+    animation: riftAmbientPulse 7s ease-in-out infinite;
+}
+
+/* ==================== PRESET: PERFORMANCE (ПРОИЗВОДИТЕЛЬНОСТЬ) ==================== */
+body.preset-performance {
+    --dur-fast: 90ms;
+    --dur-mid: 130ms;
+    --dur-slow: 165ms;
+}
+body.preset-performance .topbar,
+body.preset-performance .player-bar,
+body.preset-performance .side-drawer,
+body.preset-performance .mobile-nav,
+body.preset-performance .modal-bg {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+body.preset-performance .dynamic-bg {
+    opacity: 0.14 !important;
+    transition: none !important;
+}
+body.preset-performance .warp-overlay {
+    display: none !important;
+}
+body.preset-performance .cards-grid .media-card,
+body.preset-performance .cards-grid .media-card:hover {
+    box-shadow: none !important;
+    will-change: auto;
+}
+body.preset-performance .media-card:hover {
+    transform: translate3d(0, -1px, 0);
+}
+body.preset-performance .media-card-img,
+body.preset-performance .media-card:hover .media-card-img {
+    transform: none !important;
+    transition: none !important;
+    will-change: auto;
+}
+body.preset-performance .portal-banner,
+body.preset-performance .wave-pill-btn,
+body.preset-performance .search-input,
+body.preset-performance .nav-item.active,
+body.preset-performance .np-cover,
+body.preset-performance .vibe-chip,
+body.preset-performance .ym-avatar-wrap,
+body.preset-performance .prog-fill,
+body.preset-performance .prog-thumb {
+    box-shadow: none !important;
+}
+body.preset-performance .ym-avatar-wrap,
+body.preset-performance .ym-stage-bg {
+    animation: none !important;
+}
+body.preset-performance .ym-lrc-line,
+body.preset-performance .lrc-line {
+    filter: none !important;
+    text-shadow: none !important;
+    animation: none !important;
+    transition: opacity 120ms linear, color 120ms linear !important;
+}
+body.preset-performance .skeleton {
+    animation: none !important;
+    background: #16161e;
+}
+body.preset-performance #main-content.view-enter,
+body.preset-performance .cover-swap-anim,
+body.preset-performance .tr-act-btn.heart-pop {
+    animation: none !important;
+}
+
+
+/* ==============================================================================
+   RIFT v8.1.5 — MOBILE / ANDROID YM-STAGE LAYOUT & PAUSE HIT-TARGET FIX
+   ============================================================================== */
+@media (max-width: 900px) {
+    .ym-stage {
+        height: 100vh;
+        height: 100dvh;
+    }
+    .ym-stage-head {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        padding: max(10px, env(safe-area-inset-top)) 12px 10px;
+        min-height: auto;
+    }
+    .ym-stage-head-left {
+        width: 100%;
+        justify-content: flex-start;
+    }
+    .ym-stage-head-right {
+        width: 100%;
+        flex-shrink: 1;
+        flex-wrap: nowrap !important;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+        gap: 6px;
+        padding-bottom: 2px;
+    }
+    .ym-stage-head-right::-webkit-scrollbar {
+        display: none;
+    }
+    .ym-stage-head-right > * {
+        flex-shrink: 0;
+        white-space: nowrap;
+    }
+    .ym-stage-body {
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: stretch !important;
+        justify-content: flex-start !important;
+        grid-template-columns: none !important;
+        grid-template-rows: none !important;
+        gap: 12px;
+        padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+        overflow: hidden !important;
+    }
+    .ym-stage-left {
+        position: relative;
+        z-index: 4;
+        flex: 0 0 auto;
+        width: 100%;
+        gap: 10px;
+        padding-bottom: 4px;
+    }
+    .ym-avatar-wrap {
+        width: min(152px, 21vh);
+        height: min(152px, 21vh);
+        border-radius: 18px;
+        flex-shrink: 0;
+    }
+    .ym-avatar-img {
+        border-radius: 18px;
+    }
+    .ym-stage-track-meta {
+        max-width: 100%;
+        padding: 0 4px;
+    }
+    .ym-stage-title {
+        font-size: 20px;
+    }
+    .ym-stage-artist {
+        font-size: 13.5px;
+        margin-top: 2px;
+    }
+    .ym-stage-controls {
+        max-width: 100%;
+        gap: 8px;
+    }
+    .ym-stage-btns {
+        width: 100%;
+        max-width: 360px;
+        margin: 0 auto;
+        gap: 6px;
+        justify-content: space-between;
+        position: relative;
+        z-index: 5;
+    }
+    .ym-stage-play {
+        width: 54px;
+        height: 54px;
+        flex-shrink: 0;
+        touch-action: manipulation;
+        position: relative;
+        z-index: 6;
+    }
+    .ym-stage-btns .ctrl-btn,
+    .ym-stage-btns .tr-act-btn {
+        width: 38px;
+        height: 38px;
+        touch-action: manipulation;
+    }
+    .ym-stage-lyrics-col {
+        position: relative;
+        z-index: 1;
+        flex: 1 1 0;
+        width: 100%;
+        height: auto !important;
+        max-height: none !important;
+        min-height: 0;
+        gap: 4px;
+        padding: 16px 8px 56px;
+        border-top: 1px solid rgba(255, 255, 255, 0.07);
+        overflow-y: auto;
+        overflow-x: hidden;
+        mask-image: linear-gradient(180deg, transparent 0%, #000 9%, #000 88%, transparent 100%);
+        -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 9%, #000 88%, transparent 100%);
+    }
+    .ym-lrc-line {
+        font-size: 18px;
+        line-height: 1.38;
+        padding: 8px 12px;
+        margin: 0;
+        transform: none;
+        flex-shrink: 0;
+    }
+    .ym-lrc-line.past {
+        transform: none;
+    }
+    .ym-lrc-line.active {
+        font-size: 20px;
+        line-height: 1.36;
+        transform: none;
+        animation: none;
+    }
+    .ym-stage-lyrics-col.reveal-cue .ym-lrc-line.future {
+        transform: translate3d(0, 8px, 0);
+    }
+    .ym-stage-lyrics-col.reveal-cue .ym-lrc-line.next-up {
+        transform: translate3d(0, 4px, 0);
+    }
 }

@@ -35,7 +35,7 @@
             </div>
             <div>
                 <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
-                <div class="brand-tag">v8.1.3 · CROSS-PLATFORM</div>
+                <div class="brand-tag">v8.1.5 · CROSS-PLATFORM</div>
             </div>
         </div>
 
@@ -456,6 +456,29 @@
 <div class="modal-bg" id="modal-settings" onclick="if(event.target===this) closeModal('modal-settings')">
     <div class="modal-box" style="max-width:480px;">
         <div class="modal-title">Настройки Rift</div>
+
+        <div class="preset-settings-block">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                <span style="font-size:12.5px;font-weight:800;color:var(--text);">Режим графики и анимаций</span>
+                <span id="set-preset-badge" style="font-size:11px;font-weight:700;color:var(--accent);">Качество</span>
+            </div>
+            <div class="preset-grid" role="radiogroup" aria-label="Пресет производительности и качества">
+                <button type="button" class="preset-card" id="preset-card-performance" onclick="applyPerformancePreset('performance', true)">
+                    <div class="preset-card-head">
+                        <span class="preset-icon">⚡</span>
+                        <span class="preset-name">Производительность</span>
+                    </div>
+                    <div class="preset-desc">Лёгкие быстрые анимации, без размытия и тяжёлых теней, минимум CPU/GPU и расхода батареи.</div>
+                </button>
+                <button type="button" class="preset-card active" id="preset-card-quality" onclick="applyPerformancePreset('quality', true)">
+                    <div class="preset-card-head">
+                        <span class="preset-icon">✨</span>
+                        <span class="preset-name">Качество</span>
+                    </div>
+                    <div class="preset-desc">Плавные 60 FPS анимации, стекло (blur), адаптивный цвет обложки и полная предзагрузка треков.</div>
+                </button>
+            </div>
+        </div>
         <div style="font-size:12.5px;color:var(--text-sub);margin-bottom:12px;line-height:1.48;">
             <b>SoundCloud</b> и <b>YouTube Music</b> работают сразу без токенов.<br>
             Токен <b>Яндекс Музыки</b> открывает 320 кбит/с, Мою волну, чарт и любимые:
