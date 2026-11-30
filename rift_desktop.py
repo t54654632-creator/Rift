@@ -1255,7 +1255,7 @@ def main() -> None:
     if not already_running:
         srv_thread = threading.Thread(
             target=rift.run_server,
-            kwargs={"host": "127.0.0.1", "port": port},
+            kwargs={"host": "0.0.0.0", "port": port},
             daemon=True,
         )
         srv_thread.start()

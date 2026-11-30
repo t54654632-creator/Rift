@@ -3578,8 +3578,8 @@ function pushPlayerStateToIsland(force = false) {
     const t = getCurrentTrack();
     const payload = {
         id: t ? t.id : '',
-        title: t ? t.title : 'Портал Rift готов',
-        artist: t ? t.artist : 'Выберите трек или Волну',
+        title: t ? t.title : 'Ничего не играет',
+        artist: t ? t.artist : 'Включи трек или волну',
         album: t ? (t.album || '') : '',
         cover: t ? (t.cover || '') : '',
         source: t ? t.source : 'ytm',

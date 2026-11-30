@@ -180,8 +180,8 @@ _player_state_version = 0
 _player_live_state: dict = {
     "ver": 0,
     "id": "",
-    "title": "Портал Rift готов",
-    "artist": "Выберите трек или Волну",
+    "title": "Ничего не играет",
+    "artist": "Включи трек или волну",
     "album": "",
     "cover": "",
     "source": "ytm",
@@ -3837,7 +3837,7 @@ def api_wifi_pair_connect():
         target_base = f"http://{peer['ip']}:{peer.get('port', 8000)}"
 
     try:
-        r = HTTP_SESSION.post(f"{target_base}/api/wifi/handshake", json={"code": code}, timeout=(4, 6))
+        r = HTTP_SESSION.post(f"{target_base}/api/wifi/handshake", json={"code": code}, timeout=(5, 8), proxies={"http": None, "https": None})
         resp = r.json()
         if r.status_code != 200 or not resp.get("ok"):
             return jsonify({"ok": False, "error": resp.get("error") or "Устройство отклонило код"}), 403
@@ -3870,7 +3870,7 @@ def api_wifi_transfer():
     if pl_ids:
         params["playlists"] = ",".join(pl_ids)
     try:
-        r = HTTP_SESSION.get(f"{host}/api/wifi/library", params=params, timeout=(5, 25))
+        r = HTTP_SESSION.get(f"{host}/api/wifi/library", params=params, timeout=(6, 25), proxies={"http": None, "https": None})
         if r.status_code != 200:
             return jsonify({"ok": False, "error": "Не удалось получить плейлисты с устройства"}), r.status_code
         payload = r.json()

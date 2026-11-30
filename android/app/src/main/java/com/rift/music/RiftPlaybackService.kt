@@ -399,9 +399,9 @@ class RiftPlaybackService : Service() {
             PlaybackStateCompat.ACTION_STOP
 
         val likeIcon = if (curLiked) {
-            android.R.drawable.btn_star_big_on
+            R.drawable.ic_heart_filled
         } else {
-            android.R.drawable.btn_star_big_off
+            R.drawable.ic_heart_outline
         }
         val likeLabel = if (curLiked) "Убрать лайк" else "Лайк"
 
@@ -412,7 +412,7 @@ class RiftPlaybackService : Service() {
                 PlaybackStateCompat.CustomAction.Builder(
                     CUSTOM_ACTION_DISLIKE,
                     "Дизлайк",
-                    android.R.drawable.ic_delete
+                    R.drawable.ic_heart_off
                 ).build()
             )
             .addCustomAction(
@@ -523,9 +523,9 @@ class RiftPlaybackService : Service() {
         }
         val playPauseLabel = if (curPlaying) "Пауза" else "Играть"
         val likeIcon = if (curLiked) {
-            android.R.drawable.btn_star_big_on
+            R.drawable.ic_heart_filled
         } else {
-            android.R.drawable.btn_star_big_off
+            R.drawable.ic_heart_outline
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -537,7 +537,7 @@ class RiftPlaybackService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(curPlaying)
             .addAction(
-                android.R.drawable.ic_delete,
+                R.drawable.ic_heart_off,
                 "Дизлайк",
                 servicePendingIntent(ACTION_CMD_DISLIKE, 5)
             )

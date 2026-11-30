@@ -56,7 +56,7 @@ def start_server(data_dir: str, preferred_port: int = 8000) -> int:
         if not _is_alive(port):
             t = threading.Thread(
                 target=rift.run_server,
-                kwargs={"host": "127.0.0.1", "port": port},
+                kwargs={"host": "0.0.0.0", "port": port},
                 name="rift-android-http",
                 daemon=True,
             )
