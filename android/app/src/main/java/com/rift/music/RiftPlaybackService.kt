@@ -5,12 +5,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
@@ -38,7 +44,12 @@ class RiftPlaybackService : Service() {
         const val ACTION_CMD_PREV = "com.rift.music.action.PREV"
         const val ACTION_CMD_TOGGLE = "com.rift.music.action.TOGGLE"
         const val ACTION_CMD_NEXT = "com.rift.music.action.NEXT"
+        const val ACTION_CMD_LIKE = "com.rift.music.action.LIKE"
+        const val ACTION_CMD_DISLIKE = "com.rift.music.action.DISLIKE"
         const val ACTION_STOP = "com.rift.music.action.STOP"
+
+        private const val CUSTOM_ACTION_LIKE = "com.rift.music.custom.LIKE"
+        private const val CUSTOM_ACTION_DISLIKE = "com.rift.music.custom.DISLIKE"
 
         val serverPort = AtomicInteger(0)
         val serverError = AtomicReference<String?>(null)
@@ -48,21 +59,62 @@ class RiftPlaybackService : Service() {
     private val artExecutor = Executors.newSingleThreadExecutor()
 
     private lateinit var mediaSession: MediaSessionCompat
+    private lateinit var audioManager: AudioManager
+    private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var curTitle: String = "Rift"
-    private var curArtist: String = "Локальный музыкальный портал"
+    private var curArtist: String = "Локальный плеер"
     private var curAlbum: String = ""
     private var curCoverUrl: String = ""
     private var curArtwork: Bitmap? = null
     private var curPlaying: Boolean = false
+    private var curLiked: Boolean = false
     private var curDurationMs: Long = 0L
     private var curPositionMs: Long = 0L
 
+    private var pausedByFocusLoss: Boolean = false
+    private var pausedByCallMode: Boolean = false
+    private var noisyRegistered: Boolean = false
+    private var modeListener: Any? = null
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && curPlaying) {
+                dispatchCommand("pause")
+            }
+        }
+    }
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                pausedByFocusLoss = false
+                if (curPlaying) dispatchCommand("pause")
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (curPlaying) {
+                    pausedByFocusLoss = true
+                    dispatchCommand("pause")
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (pausedByFocusLoss && !isCallAudioMode()) {
+                    pausedByFocusLoss = false
+                    dispatchCommand("play")
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
         initMediaSession()
+        registerNoisyReceiver()
+        registerCallModeListener()
         startForegroundSafe(buildNotification())
         bootPythonServerAsync()
     }
@@ -72,8 +124,14 @@ class RiftPlaybackService : Service() {
             MediaButtonReceiver.handleIntent(mediaSession, intent)
             when (intent.action) {
                 ACTION_CMD_PREV -> dispatchCommand("prev")
-                ACTION_CMD_TOGGLE -> dispatchCommand("toggle")
+                ACTION_CMD_TOGGLE -> {
+                    pausedByFocusLoss = false
+                    pausedByCallMode = false
+                    dispatchCommand("toggle")
+                }
                 ACTION_CMD_NEXT -> dispatchCommand("next")
+                ACTION_CMD_LIKE -> dispatchCommand("like")
+                ACTION_CMD_DISLIKE -> dispatchCommand("dislike")
                 ACTION_STOP -> {
                     stopCleanly()
                     return START_NOT_STICKY
@@ -82,7 +140,9 @@ class RiftPlaybackService : Service() {
                     curTitle = intent.getStringExtra("title") ?: curTitle
                     curArtist = intent.getStringExtra("artist") ?: curArtist
                     curAlbum = intent.getStringExtra("album") ?: ""
+                    val wasPlaying = curPlaying
                     curPlaying = intent.getBooleanExtra("playing", false)
+                    curLiked = intent.getBooleanExtra("liked", curLiked)
                     curDurationMs = intent.getLongExtra("duration_ms", 0L)
                     curPositionMs = intent.getLongExtra("position_ms", 0L)
                     val newCover = intent.getStringExtra("cover") ?: ""
@@ -91,6 +151,14 @@ class RiftPlaybackService : Service() {
                         curArtwork = null
                         if (newCover.startsWith("http://") || newCover.startsWith("https://")) {
                             fetchCoverArtAsync(newCover)
+                        }
+                    }
+                    if (curPlaying && !wasPlaying) {
+                        if (isCallAudioMode()) {
+                            pausedByCallMode = true
+                            dispatchCommand("pause")
+                        } else {
+                            requestAudioFocusSafe()
                         }
                     }
                     updateWakeLock(curPlaying)
@@ -110,6 +178,9 @@ class RiftPlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        unregisterNoisyReceiver()
+        unregisterCallModeListener()
+        abandonAudioFocusSafe()
         releaseWakeLock()
         try {
             mediaSession.isActive = false
@@ -129,7 +200,118 @@ class RiftPlaybackService : Service() {
         super.onDestroy()
     }
 
+    private fun isCallAudioMode(): Boolean {
+        val m = try {
+            audioManager.mode
+        } catch (_: Exception) {
+            AudioManager.MODE_NORMAL
+        }
+        return m == AudioManager.MODE_RINGTONE ||
+            m == AudioManager.MODE_IN_CALL ||
+            m == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    private fun registerNoisyReceiver() {
+        if (noisyRegistered) return
+        try {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(noisyReceiver, filter)
+            }
+            noisyRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!noisyRegistered) return
+        try {
+            unregisterReceiver(noisyReceiver)
+        } catch (_: Exception) {
+        }
+        noisyRegistered = false
+    }
+
+    private fun registerCallModeListener() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val listener = AudioManager.OnModeChangedListener { mode ->
+                    val inCall = mode == AudioManager.MODE_RINGTONE ||
+                        mode == AudioManager.MODE_IN_CALL ||
+                        mode == AudioManager.MODE_IN_COMMUNICATION
+                    if (inCall) {
+                        if (curPlaying) {
+                            pausedByCallMode = true
+                            dispatchCommand("pause")
+                        }
+                    } else if (pausedByCallMode) {
+                        pausedByCallMode = false
+                        dispatchCommand("play")
+                    }
+                }
+                audioManager.addOnModeChangedListener(mainExecutor, listener)
+                modeListener = listener
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun unregisterCallModeListener() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val listener = modeListener as? AudioManager.OnModeChangedListener
+                if (listener != null) {
+                    audioManager.removeOnModeChangedListener(listener)
+                }
+            } catch (_: Exception) {
+            }
+            modeListener = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestAudioFocusSafe() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                focusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                audioManager.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun abandonAudioFocusSafe() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                focusRequest = null
+            } else {
+                audioManager.abandonAudioFocus(audioFocusListener)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun stopCleanly() {
+        abandonAudioFocusSafe()
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -168,11 +350,15 @@ class RiftPlaybackService : Service() {
         mediaSession = MediaSessionCompat(this, "RiftMediaSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
-                    dispatchCommand("toggle")
+                    pausedByFocusLoss = false
+                    pausedByCallMode = false
+                    dispatchCommand("play")
                 }
 
                 override fun onPause() {
-                    dispatchCommand("toggle")
+                    pausedByFocusLoss = false
+                    pausedByCallMode = false
+                    dispatchCommand("pause")
                 }
 
                 override fun onSkipToNext() {
@@ -185,6 +371,13 @@ class RiftPlaybackService : Service() {
 
                 override fun onStop() {
                     stopCleanly()
+                }
+
+                override fun onCustomAction(action: String?, extras: Bundle?) {
+                    when (action) {
+                        CUSTOM_ACTION_LIKE -> dispatchCommand("like")
+                        CUSTOM_ACTION_DISLIKE -> dispatchCommand("dislike")
+                    }
                 }
             })
             isActive = true
@@ -205,11 +398,32 @@ class RiftPlaybackService : Service() {
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
             PlaybackStateCompat.ACTION_STOP
 
-        val playbackState = PlaybackStateCompat.Builder()
+        val likeIcon = if (curLiked) {
+            android.R.drawable.btn_star_big_on
+        } else {
+            android.R.drawable.btn_star_big_off
+        }
+        val likeLabel = if (curLiked) "Убрать лайк" else "Лайк"
+
+        val stateBuilder = PlaybackStateCompat.Builder()
             .setActions(actions)
             .setState(stateCode, curPositionMs, if (curPlaying) 1.0f else 0.0f)
-            .build()
-        mediaSession.setPlaybackState(playbackState)
+            .addCustomAction(
+                PlaybackStateCompat.CustomAction.Builder(
+                    CUSTOM_ACTION_DISLIKE,
+                    "Дизлайк",
+                    android.R.drawable.ic_delete
+                ).build()
+            )
+            .addCustomAction(
+                PlaybackStateCompat.CustomAction.Builder(
+                    CUSTOM_ACTION_LIKE,
+                    likeLabel,
+                    likeIcon
+                ).build()
+            )
+
+        mediaSession.setPlaybackState(stateBuilder.build())
 
         val metaBuilder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, curTitle)
@@ -229,7 +443,7 @@ class RiftPlaybackService : Service() {
                 conn.connectTimeout = 5000
                 conn.readTimeout = 5000
                 conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "RiftAndroid/8.1")
+                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2")
                 if (conn.responseCode == 200) {
                     conn.inputStream.use { stream ->
                         val bmp = BitmapFactory.decodeStream(stream)
@@ -308,6 +522,11 @@ class RiftPlaybackService : Service() {
             android.R.drawable.ic_media_play
         }
         val playPauseLabel = if (curPlaying) "Пауза" else "Играть"
+        val likeIcon = if (curLiked) {
+            android.R.drawable.btn_star_big_on
+        } else {
+            android.R.drawable.btn_star_big_off
+        }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
@@ -317,6 +536,11 @@ class RiftPlaybackService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setOngoing(curPlaying)
+            .addAction(
+                android.R.drawable.ic_delete,
+                "Дизлайк",
+                servicePendingIntent(ACTION_CMD_DISLIKE, 5)
+            )
             .addAction(
                 android.R.drawable.ic_media_previous,
                 "Назад",
@@ -333,14 +557,14 @@ class RiftPlaybackService : Service() {
                 servicePendingIntent(ACTION_CMD_NEXT, 3)
             )
             .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel,
-                "Закрыть",
-                servicePendingIntent(ACTION_STOP, 4)
+                likeIcon,
+                if (curLiked) "Убрать лайк" else "Лайк",
+                servicePendingIntent(ACTION_CMD_LIKE, 6)
             )
             .setStyle(
                 MediaStyle()
                     .setMediaSession(mediaSession.sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)
+                    .setShowActionsInCompactView(1, 2, 3)
             )
 
         curArtwork?.let { builder.setLargeIcon(it) }

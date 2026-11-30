@@ -12,6 +12,7 @@ import json
 import os
 import random
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -39,7 +40,12 @@ from config import (
     HTTP_SESSION,
     STREAM_CACHE_TTL,
     WEB_STATIC_DIR,
+    CUSTOM_THEME_FILE,
+    IS_ANDROID,
+    UI_SETTINGS_FILE,
     WEB_TEMPLATES_DIR,
+    WIFI_ACCOUNT_FILE,
+    atomic_write_json,
 )
 from db import (
     _audio_prefetch_inflight,
@@ -223,7 +229,7 @@ def shutdown_backend() -> None:
 
 @app.route("/api/health")
 def api_health():
-    return jsonify({"ok": True, "version": APP_VERSION})
+    return jsonify({"ok": True, "version": APP_VERSION, "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}", "is_frozen": bool(getattr(sys, "frozen", False))})
 
 
 @app.route("/api/desktop/island/<action>", methods=["POST", "GET"])
@@ -831,21 +837,57 @@ def compute_taste_profile() -> dict:
 
 
 
+_wave_recent_lock = threading.Lock()
+_wave_recent_ids: deque[str] = deque(maxlen=160)
+
+
+def _get_recent_wave_and_history_ids(hist_limit: int = 35) -> set[str]:
+    """Собирает ID недавно выданных в Волне и недавно прослушанных треков, чтобы не крутить одно и то же."""
+    with _wave_recent_lock:
+        recent = set(_wave_recent_ids)
+    try:
+        with get_db() as conn:
+            rows = conn.execute(
+                "SELECT track_id FROM history ORDER BY played_at DESC LIMIT ?",
+                (hist_limit,),
+            ).fetchall()
+            for r in rows:
+                if r["track_id"]:
+                    recent.add(str(r["track_id"]))
+    except Exception:
+        pass
+    return recent
+
+
+def _remember_wave_served(tracks: list[dict]) -> None:
+    if not tracks:
+        return
+    with _wave_recent_lock:
+        for t in tracks:
+            tid = str(t.get("id") or "").strip()
+            if tid:
+                _wave_recent_ids.append(tid)
+
+
 def build_smart_recommendations(
     limit: int = 12,
     exclude_ids: set[str] | None = None,
     diversity: str = "default",
     mood_energy: str = "all",
     language: str = "any",
+    force_fresh: bool = False,
 ) -> dict:
     profile = compute_taste_profile()
-    excluded = set(profile["skipped_ids"])
+    recent_served = _get_recent_wave_and_history_ids(hist_limit=40 if force_fresh else 24)
+    hard_excluded = set(profile["skipped_ids"])
     if exclude_ids:
-        excluded |= set(exclude_ids)
+        hard_excluded |= set(exclude_ids)
+    excluded = hard_excluded | recent_served
+
     top_artists = profile["top_artists"]
     affinity_map = {a["norm"]: float(a["score"]) for a in top_artists}
 
-    # Дедупликация имён артистов в плашке вайба (без повторов вроде madk1d, madk1d!)
+    # Дедупликация имён артистов в плашке вайба
     vibe_seen: set[str] = set()
     vibe_names: list[str] = []
     for a in top_artists:
@@ -857,116 +899,186 @@ def build_smart_recommendations(
         if len(vibe_names) >= 4:
             break
 
-    # 1. Если подключена Яндекс Музыка — главная основа вайба это РЕАЛЬНАЯ Моя волна ЯМ (320k) с разнообразием!
+    # Собираем разнообразный пул из ЯМ + YTM + SoundCloud (чтобы не застревать на одних и тех же 4 артистах)
+    combined_pool: list[dict] = []
+    seen_ids: set[str] = set(excluded)
+    seen_titles: set[str] = set()
+
+    def _add_candidate(t: dict) -> bool:
+        if not t or not t.get("id"):
+            return False
+        tid = str(t["id"])
+        if tid in seen_ids or tid in hard_excluded:
+            return False
+        tkey = re.sub(r"\s+", " ", f"{normalize_artist_key(t.get('artist', ''))}:{str(t.get('title') or '').lower().strip()}")
+        if tkey in seen_titles:
+            return False
+        seen_ids.add(tid)
+        seen_titles.add(tkey)
+        combined_pool.append(t)
+        return True
+
+    # 1. Яндекс Музыка: запрашиваем больше треков + при нехватке свежих переключаемся на discover / случайный seed из лайков
     ym_client = get_ym_client()
     if ym_client is not None:
+        ym_div = "discover" if (force_fresh and diversity == "default") else diversity
         ym_tracks = fetch_ym_station_batch(
             ym_client,
             station="user:onyourwave",
-            limit=limit,
+            limit=max(limit * 2, 20),
             excluded=excluded,
-            diversity=diversity,
+            diversity=ym_div,
             mood_energy=mood_energy,
             language=language,
-            max_per_artist=1 if limit <= 12 else 2,
+            max_per_artist=1,
         )
-        if ym_tracks:
-            if not vibe_names:
-                for t in ym_tracks:
-                    nk = normalize_artist_key(t["artist"])
-                    if nk and nk not in vibe_seen:
-                        vibe_seen.add(nk)
-                        vibe_names.append(re.split(r",|&", t["artist"], maxsplit=1)[0].strip())
-                    if len(vibe_names) >= 4:
-                        break
-            div_labels = {
-                "discover": "Незнакомое · ЯМ",
-                "favorite": "Любимое · ЯМ",
-                "popular": "Популярное · ЯМ",
-                "default": "Моя волна · ЯМ",
-            }
-            tag = div_labels.get(diversity, "Моя волна · ЯМ")
-            reason = f"{tag}: {', '.join(vibe_names[:4])}" if vibe_names else tag
-            return {
-                "tracks": ym_tracks,
-                "vibe_artists": vibe_names,
-                "reason": reason,
-            }
+        random.shuffle(ym_tracks)
+        for t in ym_tracks:
+            _add_candidate(t)
 
-    # 2. Фолбэк через YouTube Music (строго без повторов одного артиста)
-    seed_candidates = profile["session_tracks"][:4] + profile["seed_tracks"][:6]
-    seen_seed_ids = set()
-    chosen_seeds = []
+        # Добираем свежие треки по случайному треку/артисту из лайков или истории (расширяем круг артистов!)
+        if len(combined_pool) < limit:
+            try:
+                with get_db() as conn:
+                    seed_rows = conn.execute(
+                        """
+                        SELECT id, title, artist, source FROM tracks
+                        WHERE id IN (SELECT track_id FROM likes UNION SELECT track_id FROM history)
+                          AND id NOT IN (SELECT track_id FROM dislikes)
+                        ORDER BY RANDOM() LIMIT 4
+                        """
+                    ).fetchall()
+                for sr in seed_rows:
+                    if len(combined_pool) >= limit + 4:
+                        break
+                    ym_num = resolve_ym_track_id_for_wave(ym_client, sr["id"], sr["title"], sr["artist"])
+                    if ym_num:
+                        extra_ym = fetch_ym_station_batch(
+                            ym_client,
+                            station=f"track:{ym_num}",
+                            limit=8,
+                            excluded=seen_ids,
+                            diversity="discover",
+                            mood_energy=mood_energy,
+                            language=language,
+                            max_per_artist=1,
+                        )
+                        random.shuffle(extra_ym)
+                        for t in extra_ym:
+                            _add_candidate(t)
+            except Exception as _exc:
+                log.debug("Extra YM seed wave error: %s", _exc)
+
+    # 2. Подмешиваем свежие треки из SoundCloud / YouTube Music по истории и лайкам, чтобы волна была реально разной
+    seed_candidates = list(profile["session_tracks"][:4]) + list(profile["seed_tracks"][:6])
+    random.shuffle(seed_candidates)
+    seen_seed_ids: set[str] = set()
+    chosen_seeds: list[dict] = []
     for s in seed_candidates:
         if s.get("source") not in ("ym", "ytm", "sc"):
             continue
         if s["track_id"] not in seen_seed_ids:
             seen_seed_ids.add(s["track_id"])
             chosen_seeds.append(s)
-        if len(chosen_seeds) >= 4:
+        if len(chosen_seeds) >= 3:
             break
 
-    if not chosen_seeds:
-        return {"tracks": [], "vibe_artists": [], "reason": ""}
-
-    ytm = get_ytm()
-    known_artists = {a["norm"] for a in top_artists}
-    pool_tracks: dict[str, tuple[dict, float]] = {}
-
-    def _fetch_seed(seed_item: dict) -> list[dict]:
-        out = []
-        vid = resolve_ytm_seed_for_track(
-            seed_item["track_id"], f"{seed_item['artist_display']} {seed_item['title']}"
-        )
-        if vid:
+    # Если есть SoundCloud-треки в сессии — подмешиваем похожие из SoundCloud
+    for sd in chosen_seeds:
+        if str(sd.get("track_id") or "").startswith("sc_"):
             try:
-                wp = ytm.get_watch_playlist(videoId=vid, limit=24, radio=True) or {}
-                for it in wp.get("tracks") or []:
-                    t = normalize_ytm_track(it)
-                    if t:
-                        out.append(t)
+                sc_rel = fetch_sc_related_tracks(str(sd["track_id"])[3:], limit=6, excluded=seen_ids)
+                random.shuffle(sc_rel)
+                for t in sc_rel[:4]:
+                    _add_candidate(t)
             except Exception as _exc:
-                log.debug("Игнорируемое исключение: %s", _exc)
-        return out
+                log.debug("SC related mix error: %s", _exc)
 
-    futures = [_search_pool.submit(_fetch_seed, sd) for sd in chosen_seeds]
-    for fut in futures:
-        try:
-            for t in fut.result(timeout=12):
-                tid = t["id"]
-                if tid in excluded:
-                    continue
-                anorm = normalize_artist_key(t["artist"])
-                if diversity == "discover" and anorm in known_artists:
-                    rank = 2.0 + random.uniform(0, 2.0)
-                else:
-                    rank = 10.0 + affinity_map.get(anorm, 0.0) * 0.9 + random.uniform(0, 5.0)
-                if tid in pool_tracks:
-                    prev_t, prev_r = pool_tracks[tid]
-                    pool_tracks[tid] = (prev_t, prev_r + 6.0)
-                else:
-                    pool_tracks[tid] = (t, rank)
-        except Exception as _exc:
-            log.debug("Игнорируемое исключение: %s", _exc)
+    # Если треков всё ещё меньше limit (или ЯМ не подключена) — добираем из YouTube Music Radio
+    if len(combined_pool) < limit and chosen_seeds:
+        ytm = get_ytm()
+        known_artists = {a["norm"] for a in top_artists}
 
-    ranked = sorted(pool_tracks.values(), key=lambda kv: kv[1], reverse=True)
-    result_tracks = enforce_artist_variety([t for t, _ in ranked], max_per_artist=1, limit=limit)
+        def _fetch_seed(seed_item: dict) -> list[dict]:
+            out = []
+            vid = resolve_ytm_seed_for_track(
+                seed_item["track_id"], f"{seed_item['artist_display']} {seed_item['title']}"
+            )
+            if vid:
+                try:
+                    wp = ytm.get_watch_playlist(videoId=vid, limit=24, radio=True) or {}
+                    for it in wp.get("tracks") or []:
+                        t = normalize_ytm_track(it)
+                        if t:
+                            out.append(t)
+                except Exception as _exc:
+                    log.debug("YTM seed radio error: %s", _exc)
+            return out
+
+        futures = [_search_pool.submit(_fetch_seed, sd) for sd in chosen_seeds]
+        ytm_scored: list[tuple[dict, float]] = []
+        for fut in futures:
+            try:
+                for t in fut.result(timeout=10):
+                    if t["id"] in seen_ids or t["id"] in hard_excluded:
+                        continue
+                    anorm = normalize_artist_key(t["artist"])
+                    # Бонус новым артистам, чтобы не крутились одни и те же
+                    novelty = 6.0 if anorm not in known_artists else 0.0
+                    rank = 8.0 + novelty + affinity_map.get(anorm, 0.0) * 0.4 + random.uniform(0, 7.0)
+                    ytm_scored.append((t, rank))
+            except Exception as _exc:
+                log.debug("YTM future error: %s", _exc)
+        ytm_scored.sort(key=lambda kv: kv[1], reverse=True)
+        for t, _ in ytm_scored:
+            _add_candidate(t)
+            if len(combined_pool) >= limit * 2:
+                break
+
+    # Строго не больше 1 трека на артиста в подборке + перемешиваем
+    random.shuffle(combined_pool)
+    result_tracks = enforce_artist_variety(combined_pool, max_per_artist=1, limit=limit)
+
+    # Мягкий фолбэк: если история слишком маленькая и жёсткий фильтр отсёк всё — ослабляем фильтр recent_served
+    if len(result_tracks) < max(4, limit // 2) and ym_client is not None:
+        fallback_ym = fetch_ym_station_batch(
+            ym_client,
+            station="user:onyourwave",
+            limit=limit,
+            excluded=hard_excluded | {t["id"] for t in result_tracks},
+            diversity="discover",
+            mood_energy=mood_energy,
+            language=language,
+            max_per_artist=1,
+        )
+        random.shuffle(fallback_ym)
+        result_tracks = enforce_artist_variety(result_tracks + fallback_ym, max_per_artist=1, limit=limit)
+
     save_tracks_bulk(result_tracks)
+    _remember_wave_served(result_tracks)
 
     if not vibe_names:
-        for s in chosen_seeds:
-            nk = normalize_artist_key(s["artist_display"])
+        for t in result_tracks:
+            nk = normalize_artist_key(t["artist"])
             if nk and nk not in vibe_seen:
                 vibe_seen.add(nk)
-                vibe_names.append(re.split(r",|&", s["artist_display"], maxsplit=1)[0].strip())
-    reason = f"Подобрано под твой вайб: {', '.join(vibe_names[:4])}" if vibe_names else ""
+                vibe_names.append(re.split(r",|&", t["artist"], maxsplit=1)[0].strip())
+            if len(vibe_names) >= 4:
+                break
+
+    div_labels = {
+        "discover": "Незнакомое",
+        "favorite": "Любимое",
+        "popular": "Популярное",
+        "default": "Моя волна",
+    }
+    tag = div_labels.get(diversity, "Моя волна")
+    reason = f"{tag}: {', '.join(vibe_names[:4])}" if vibe_names else tag
     return {
         "tracks": result_tracks,
         "vibe_artists": vibe_names,
         "reason": reason,
     }
-
-
 
 
 # ==============================================================================
@@ -1001,7 +1113,7 @@ def api_ym_wave():
         queue = queue[3:]
     limit = min(25, max(5, int(request.args.get("limit", 10))))
     exclude_raw = request.args.get("exclude", "").strip()
-    excluded = {x.strip() for x in exclude_raw.split(",") if x.strip()}
+    excluded = {x.strip() for x in exclude_raw.split(",") if x.strip()} | _get_recent_wave_and_history_ids(hist_limit=25)
     try:
         tracks = fetch_ym_station_batch(
             client,
@@ -1012,8 +1124,10 @@ def api_ym_wave():
             diversity=diversity,
             mood_energy=mood_energy,
             language=language,
-            max_per_artist=2,
+            max_per_artist=1,
         )
+        random.shuffle(tracks)
+        _remember_wave_served(tracks)
         return jsonify(
             {
                 "tracks": tracks,
@@ -1569,6 +1683,7 @@ def api_taste_for_you():
         diversity=diversity,
         mood_energy=mood_energy,
         language=language,
+        force_fresh=force,
     )
     if data.get("tracks"):
         cache_set(_data_cache, cache_key, data, 150)
@@ -2293,6 +2408,74 @@ def api_lyrics(track_id: str):
         except Exception as _exc:
             log.debug("Игнорируемое исключение YTM lyrics: %s", _exc)
 
+    # 4.5. Расширенный поиск текстов (очищенное название без Speed Up/Slowed/Remix + мягкий LRCLIB + lyrics.ovh)
+    if plain_fallback is None:
+        clean_t = re.sub(
+            r"\s*[\(\[](?:sped\s*up|speed\s*up|slowed(?:\s*\+\s*reverb)?|reverb|remix|nightcore|official\s*(?:music\s*)?video|audio|lyrics?|prod\.[^\)\]]*|feat\.[^\)\]]*)[\)\]]",
+            "",
+            parsed.clean_title or title,
+            flags=re.I,
+        ).strip()
+        clean_a = (parsed.primary_artist or artist).split(",")[0].strip()
+        if clean_t:
+            try:
+                q_rel = f"{clean_a} {clean_t}".strip()
+                r_rel = HTTP_SESSION.get(
+                    "https://lrclib.net/api/search",
+                    params={"q": q_rel},
+                    timeout=(4, 6),
+                )
+                if r_rel.status_code == 200:
+                    arr = r_rel.json()
+                    if isinstance(arr, list):
+                        for item in arr[:6]:
+                            if not isinstance(item, dict):
+                                continue
+                            syn = (item.get("syncedLyrics") or "").strip()
+                            pln = (item.get("plainLyrics") or "").strip()
+                            if syn:
+                                lns = parse_lrc_lines(syn)
+                                if lns:
+                                    payload = {
+                                        "found": True,
+                                        "synced": True,
+                                        "estimated": False,
+                                        "lines": lns,
+                                        "lyrics": pln or "\n".join(x["text"] for x in lns),
+                                        "source": "LRCLIB · Расширенный",
+                                    }
+                                    cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL * 4)
+                                    return jsonify(payload)
+                            if pln and plain_fallback is None:
+                                plain_fallback = {
+                                    "found": True,
+                                    "synced": False,
+                                    "estimated": False,
+                                    "lines": [],
+                                    "lyrics": pln,
+                                    "source": "LRCLIB",
+                                }
+            except Exception as _exc:
+                log.debug("LRCLIB relaxed fallback error: %s", _exc)
+
+        if plain_fallback is None and clean_a and clean_t:
+            try:
+                ovh_url = f"https://api.lyrics.ovh/v1/{urllib.parse.quote(clean_a)}/{urllib.parse.quote(clean_t)}"
+                r_ovh = HTTP_SESSION.get(ovh_url, timeout=(3, 5))
+                if r_ovh.status_code == 200:
+                    ovh_txt = str((r_ovh.json() or {}).get("lyrics") or "").strip()
+                    if len(ovh_txt) >= 30:
+                        plain_fallback = {
+                            "found": True,
+                            "synced": False,
+                            "estimated": False,
+                            "lines": [],
+                            "lyrics": ovh_txt,
+                            "source": "Lyrics.ovh",
+                        }
+            except Exception as _exc:
+                log.debug("lyrics.ovh fallback error: %s", _exc)
+
     # 5. Если нашли только обычный текст без таймингов — строим авто-такт
     if plain_fallback and plain_fallback.get("lyrics"):
         est_lines = build_estimated_sync_lines(plain_fallback["lyrics"], duration)
@@ -2930,11 +3113,100 @@ def api_library_export():
     )
 
 
+def _normalize_external_playlist_json(payload: dict) -> dict:
+    """Автоматически распознаёт и конвертирует сырые плейлисты из yt-dlp (YTM) и Яндекс Музыки."""
+    if not isinstance(payload, dict):
+        return {}
+    # 1. Сырой дамп yt-dlp (YouTube Music / YouTube)
+    if payload.get("_type") == "playlist" and isinstance(payload.get("entries"), list):
+        pl_title = str(payload.get("title") or "YouTube Music").strip()
+        tracks = []
+        seen = set()
+        for it in payload["entries"]:
+            if not isinstance(it, dict):
+                continue
+            vid = str(it.get("id") or "").strip()
+            if not vid or vid in seen:
+                continue
+            seen.add(vid)
+            artist = str(it.get("channel") or it.get("uploader") or "Неизвестный исполнитель").strip()
+            artist = re.sub(r"\s*-\s*Topic$", "", artist, flags=re.I).strip() or artist
+            thumbs = it.get("thumbnails") or []
+            cover = ""
+            if thumbs:
+                best = max(thumbs, key=lambda x: (x.get("width") or 0) * (x.get("height") or 0))
+                cover = str(best.get("url") or "")
+            tracks.append({
+                "id": vid,
+                "source": "ytm",
+                "title": str(it.get("title") or "Без названия").strip(),
+                "artist": artist,
+                "album": pl_title,
+                "duration": int(it.get("duration") or 0),
+                "cover": cover,
+                "webpage_url": str(it.get("url") or f"https://music.youtube.com/watch?v={vid}"),
+                "artist_id": str(it.get("channel_id") or ""),
+                "album_id": "",
+            })
+        return {"likes": [], "playlists": [{"name": pl_title, "description": "Импорт из YouTube Music", "tracks": tracks}], "history": []}
+
+    # 2. Сырой экспорт Яндекс Музыки (playlist_url + tracks с id вида album_id/track_id)
+    if ("playlist_url" in payload or "extracted_count" in payload) and isinstance(payload.get("tracks"), list):
+        pl_title = str(payload.get("title") or "Яндекс Музыка").strip()
+        tracks = []
+        seen = set()
+        for it in payload["tracks"]:
+            if not isinstance(it, dict):
+                continue
+            raw_id = str(it.get("id") or "").strip()
+            if "/" not in raw_id:
+                continue
+            alb_id, trk_id = [p.strip() for p in raw_id.split("/", 1)]
+            if not trk_id.isdigit():
+                continue
+            rid = f"ym_{trk_id}:{alb_id}" if alb_id.isdigit() else f"ym_{trk_id}"
+            if rid in seen:
+                continue
+            seen.add(rid)
+            ttl = str(it.get("title") or "Без названия").strip()
+            ver = str(it.get("version") or "").strip()
+            if ver and ver.lower() not in ttl.lower():
+                ttl = f"{ttl} ({ver})"
+            arts = it.get("artists") or []
+            artist = ", ".join(str(a).strip() for a in arts if str(a).strip()) or "Неизвестный исполнитель"
+            dur_raw = it.get("duration")
+            dur = 0
+            if isinstance(dur_raw, (int, float)):
+                dur = int(dur_raw)
+            elif isinstance(dur_raw, str) and ":" in dur_raw:
+                pts = dur_raw.strip().split(":")
+                try:
+                    dur = int(pts[0]) * 60 + int(pts[1]) if len(pts) == 2 else int(pts[0]) * 3600 + int(pts[1]) * 60 + int(pts[2])
+                except ValueError:
+                    dur = 0
+            tracks.append({
+                "id": rid,
+                "source": "ym",
+                "title": ttl,
+                "artist": artist,
+                "album": "",
+                "duration": dur,
+                "cover": "",
+                "webpage_url": str(it.get("url") or f"https://music.yandex.ru/album/{alb_id}/track/{trk_id}"),
+                "artist_id": "",
+                "album_id": f"ym_{alb_id}" if alb_id.isdigit() else "",
+            })
+        return {"likes": [], "playlists": [{"name": pl_title, "description": "Импорт из Яндекс Музыки", "tracks": tracks}], "history": []}
+
+    return payload
+
+
 @app.route("/api/library/import", methods=["POST"])
 def api_library_import():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"error": "Неверный формат JSON"}), 400
+    payload = _normalize_external_playlist_json(payload)
 
     now = time.time()
     imported_likes = 0
@@ -2990,6 +3262,653 @@ def api_library_import():
 
 
 # ==============================================================================
+# ==============================================================================
+
+
+def _import_playlist_from_ytm_url(url: str) -> tuple[str, list[dict]]:
+    """Импортирует плейлист YouTube / YouTube Music по ссылке (ytmusicapi -> yt-dlp fallback)."""
+    parsed = urllib.parse.urlparse(url)
+    qs = urllib.parse.parse_qs(parsed.query)
+    list_id = (qs.get("list") or [""])[0].strip()
+    title = ""
+    tracks: list[dict] = []
+    seen: set[str] = set()
+
+    if list_id:
+        try:
+            pl = get_ytm().get_playlist(list_id, limit=250) or {}
+            title = str(pl.get("title") or "").strip()
+            for it in pl.get("tracks") or []:
+                t = normalize_ytm_track(it)
+                if t and t["id"] not in seen:
+                    seen.add(t["id"])
+                    tracks.append(t)
+        except Exception as exc:
+            log.debug("ytmusicapi get_playlist(%s) fallback to yt-dlp: %s", list_id, exc)
+
+    if not tracks:
+        import yt_dlp
+
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": True,
+            "skip_download": True,
+            "playlistend": 250,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False) or {}
+        if isinstance(info, dict):
+            title = title or str(info.get("title") or "YouTube Music").strip()
+            entries = info.get("entries") or ([info] if info.get("id") else [])
+            for it in entries:
+                if not isinstance(it, dict):
+                    continue
+                vid = str(it.get("id") or "").strip()
+                if not vid or vid in seen:
+                    continue
+                seen.add(vid)
+                artist = str(it.get("channel") or it.get("uploader") or "Неизвестный исполнитель").strip()
+                artist = re.sub(r"\s*-\s*Topic$", "", artist, flags=re.I).strip() or artist
+                thumbs = it.get("thumbnails") or []
+                cover = ""
+                if thumbs:
+                    best = max(thumbs, key=lambda x: (x.get("width") or 0) * (x.get("height") or 0))
+                    cover = str(best.get("url") or "")
+                tracks.append({
+                    "id": vid,
+                    "source": "ytm",
+                    "title": str(it.get("title") or "Без названия").strip(),
+                    "artist": artist,
+                    "album": title or "YouTube Music",
+                    "duration": int(it.get("duration") or 0),
+                    "cover": cover,
+                    "webpage_url": str(it.get("url") or f"https://music.youtube.com/watch?v={vid}"),
+                    "artist_id": str(it.get("channel_id") or ""),
+                    "album_id": "",
+                })
+    return (title or "YouTube Music"), tracks
+
+
+def _import_playlist_from_sc_url(url: str) -> tuple[str, list[dict]]:
+    """Импортирует плейлист/сет SoundCloud по ссылке (включая короткие on.soundcloud.com / snd.sc)."""
+    resolved = resolve_sc_url(url, limit=200)
+    tracks = list(resolved.get("tracks") or [])
+    title = ""
+    if resolved.get("artists"):
+        title = str(resolved["artists"][0].get("name") or "").strip()
+    if not title:
+        slug = urllib.parse.urlparse(url).path.rstrip("/").split("/")[-1]
+        slug = urllib.parse.unquote(slug).replace("-", " ").replace("_", " ").strip()
+        title = slug.title() if slug and slug.lower() not in ("sets", "tracks", "likes") else "SoundCloud плейлист"
+    return title, tracks
+
+
+def _import_playlist_from_ym_url(url: str) -> tuple[str, list[dict]]:
+    """Импортирует плейлист Яндекс Музыки по ссылке (users/<owner>/playlists/<kind> или /playlists/<uuid>)."""
+    client = get_ym_client()
+    parsed = urllib.parse.urlparse(url)
+    path = parsed.path.strip("/")
+
+    owner = ""
+    kind = ""
+    uuid_str = ""
+
+    m_user = re.search(r"users/([^/]+)/playlists/(\d+)", path, re.I)
+    m_uuid = re.search(r"playlists/([A-Za-z0-9._-]+)", path, re.I)
+    if m_user:
+        owner, kind = m_user.group(1), m_user.group(2)
+    elif m_uuid:
+        uuid_str = m_uuid.group(1)
+
+    title = ""
+    tracks: list[dict] = []
+
+    # 1. Через официальный клиент yandex-music (если подключён токен)
+    if client is not None:
+        pl = None
+        try:
+            if owner and kind:
+                pl = client.users_playlists(kind, user_id=owner)
+            elif uuid_str:
+                if hasattr(client, "playlists_list"):
+                    pls = client.playlists_list([uuid_str]) or []
+                    pl = pls[0] if pls else None
+                if pl is None:
+                    r_api = HTTP_SESSION.get(
+                        f"https://api.music.yandex.net/playlist/{urllib.parse.quote(uuid_str)}",
+                        headers={"Authorization": f"OAuth {load_ym_token_raw()}"},
+                        timeout=(6, 12),
+                    )
+                    if r_api.status_code == 200:
+                        res_obj = (r_api.json() or {}).get("result") or {}
+                        title = str(res_obj.get("title") or "").strip()
+                        raw_t = res_obj.get("tracks") or []
+                        ids = []
+                        for item in raw_t[:250]:
+                            tid = item.get("id") or (item.get("track") or {}).get("id")
+                            aid = item.get("albumId")
+                            if not aid and isinstance(item.get("track"), dict):
+                                albs = item["track"].get("albums") or []
+                                if albs:
+                                    aid = albs[0].get("id")
+                            if tid:
+                                ids.append(f"{tid}:{aid}" if aid else str(tid))
+                        if ids:
+                            full = []
+                            for i in range(0, len(ids), 100):
+                                full.extend(client.tracks(ids[i : i + 100]) or [])
+                            tracks = normalize_ym_tracks(full)
+        except Exception as exc:
+            log.debug("YM client playlist import error: %s", exc)
+
+        if isinstance(pl, list):
+            pl = pl[0] if pl else None
+        if pl is not None and not tracks:
+            title = str(getattr(pl, "title", "") or "").strip()
+            short_tracks = getattr(pl, "tracks", None) or []
+            all_ids = [
+                f"{t.id}:{t.album_id}" if getattr(t, "album_id", None) else str(t.id)
+                for t in short_tracks[:250]
+            ]
+            full = []
+            for i in range(0, len(all_ids), 100):
+                full.extend(client.tracks(all_ids[i : i + 100]) or [])
+            tracks = normalize_ym_tracks(full)
+
+    # 2. Публичный веб-хэндлер ЯМ (работает даже без токена для открытых плейлистов users/.../playlists/...)
+    if not tracks and owner and kind:
+        try:
+            r_pub = HTTP_SESSION.get(
+                "https://music.yandex.ru/handlers/playlist.jsx",
+                params={"owner": owner, "kinds": kind},
+                headers={"Referer": "https://music.yandex.ru/"},
+                timeout=(6, 12),
+            )
+            if r_pub.status_code == 200:
+                pdata = (r_pub.json() or {}).get("playlist") or {}
+                title = title or str(pdata.get("title") or "").strip()
+                seen = set()
+                for it in (pdata.get("tracks") or [])[:250]:
+                    if not isinstance(it, dict):
+                        continue
+                    tid = str(it.get("id") or "").strip()
+                    if not tid:
+                        continue
+                    albs = it.get("albums") or []
+                    aid = str(albs[0].get("id") or "") if albs and isinstance(albs[0], dict) else ""
+                    rid = f"ym_{tid}:{aid}" if aid else f"ym_{tid}"
+                    if rid in seen:
+                        continue
+                    seen.add(rid)
+                    arts = ", ".join(str(a.get("name") or "") for a in (it.get("artists") or []) if isinstance(a, dict) and a.get("name")) or "Неизвестный исполнитель"
+                    cov_uri = str(it.get("coverUri") or "").strip()
+                    cover = f"https://{cov_uri.replace('%%', '400x400')}" if cov_uri else ""
+                    tracks.append({
+                        "id": rid,
+                        "source": "ym",
+                        "title": str(it.get("title") or "Без названия").strip(),
+                        "artist": arts,
+                        "album": str(albs[0].get("title") or "") if albs and isinstance(albs[0], dict) else "",
+                        "duration": int((it.get("durationMs") or 0) // 1000),
+                        "cover": cover,
+                        "webpage_url": f"https://music.yandex.ru/album/{aid}/track/{tid}" if aid else f"https://music.yandex.ru/track/{tid}",
+                        "artist_id": "",
+                        "album_id": f"ym_{aid}" if aid else "",
+                    })
+        except Exception as exc:
+            log.debug("YM public playlist handler error: %s", exc)
+
+    if not tracks and client is None:
+        raise RuntimeError("Для приватных или коротких ссылок Яндекс Музыки (/playlists/lk...) добавь токен ЯМ в настройках (⚙)")
+
+    return (title or "Плейлист ЯМ"), tracks
+
+
+@app.route("/api/playlists/import_url", methods=["POST"])
+def api_playlist_import_url():
+    data = request.get_json(silent=True) or {}
+    url = str(data.get("url") or "").strip()
+    custom_name = str(data.get("name") or "").strip()
+    if not url or not re.match(r"^https?://", url, re.I):
+        return jsonify({"ok": False, "error": "Вставь полную ссылку, начинающуюся с https://"}), 400
+
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    source_label = ""
+    try:
+        if any(h in host for h in ("music.yandex.", "yandex.ru", "yandex.com")):
+            source_label = "Яндекс Музыка"
+            pl_title, tracks = _import_playlist_from_ym_url(url)
+        elif any(h in host for h in ("soundcloud.com", "snd.sc")):
+            source_label = "SoundCloud"
+            pl_title, tracks = _import_playlist_from_sc_url(url)
+        elif any(h in host for h in ("youtube.com", "youtu.be")):
+            source_label = "YouTube Music"
+            pl_title, tracks = _import_playlist_from_ytm_url(url)
+        else:
+            return jsonify({"ok": False, "error": "Поддерживаются ссылки Яндекс Музыки, SoundCloud и YouTube / YouTube Music"}), 400
+    except Exception as exc:
+        log.warning("Ошибка импорта плейлиста по ссылке (%s): %s", url, exc)
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
+    if not tracks:
+        return jsonify({"ok": False, "error": f"Не удалось получить треки из ссылки ({source_label}). Проверь, что плейлист открыт по ссылке."}), 404
+
+    final_name = (custom_name or pl_title or source_label)[:80]
+    now = time.time()
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO playlists (name, description, created_at) VALUES (?, ?, ?)",
+            (final_name, f"Импорт по ссылке ({source_label})", now),
+        )
+        pid = cur.lastrowid
+        for pos, t in enumerate(tracks):
+            if isinstance(t, dict) and t.get("id"):
+                upsert_track(conn, t)
+                conn.execute(
+                    "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
+                    (pid, str(t["id"]), pos, now),
+                )
+
+    return jsonify({
+        "ok": True,
+        "playlist_id": pid,
+        "name": final_name,
+        "imported_tracks": len(tracks),
+        "source": source_label,
+    })
+
+
+# CUSTOM THEMES & WI-FI ACCOUNT SYNC (6-CHAR CODE + PLAYLIST TRANSFER)
+# ==============================================================================
+
+_DEFAULT_CUSTOM_THEME = {
+    "enabled": False,
+    "name": "Моя тема",
+    "accent": "#1ed760",
+    "bg": "#0a0a0d",
+    "sidebar": "#0d0d12",
+    "card": "#14141a",
+    "text": "#f5f7fa",
+    "bg_image": "",
+    "bg_opacity": 0.25,
+}
+
+
+def _load_custom_theme() -> dict:
+    try:
+        if os.path.exists(CUSTOM_THEME_FILE):
+            with open(CUSTOM_THEME_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                out = dict(_DEFAULT_CUSTOM_THEME)
+                out.update(data)
+                return out
+    except Exception:
+        pass
+    return dict(_DEFAULT_CUSTOM_THEME)
+
+
+@app.route("/api/settings/theme/custom", methods=["GET", "POST"])
+def api_custom_theme():
+    if request.method == "GET":
+        return jsonify(_load_custom_theme())
+    data = request.get_json(silent=True) or {}
+    cur = _load_custom_theme()
+    for k in ("enabled", "name", "accent", "bg", "sidebar", "card", "text", "bg_image", "bg_opacity"):
+        if k in data:
+            cur[k] = data[k]
+    cur["enabled"] = bool(cur.get("enabled"))
+    cur["name"] = str(cur.get("name") or "Моя тема")[:40]
+    try:
+        cur["bg_opacity"] = max(0.0, min(0.85, float(cur.get("bg_opacity", 0.25))))
+    except Exception:
+        cur["bg_opacity"] = 0.25
+    try:
+        atomic_write_json(CUSTOM_THEME_FILE, cur)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return jsonify({"ok": True, "theme": cur})
+
+
+import secrets
+import socket as _wifi_socket
+
+_WIFI_UDP_PORT = 41820
+_wifi_lock = threading.Lock()
+_wifi_udp_started = False
+_wifi_state = {
+    "code": "",
+    "code_expires": 0.0,
+    "device_name": "",
+    "account_name": "",
+    "http_port": 8000,
+    "paired_host": "",
+    "paired_code": "",
+    "paired_name": "",
+}
+
+
+def _wifi_get_local_ip() -> str:
+    try:
+        s = _wifi_socket.socket(_wifi_socket.AF_INET, _wifi_socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+        finally:
+            s.close()
+    except Exception:
+        return "127.0.0.1"
+
+
+def _wifi_load_account() -> dict:
+    try:
+        if os.path.exists(WIFI_ACCOUNT_FILE):
+            with open(WIFI_ACCOUNT_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    default_name = "Телефон" if IS_ANDROID else (_wifi_socket.gethostname() or "Мой ПК")
+    return {"account_name": default_name, "device_name": default_name}
+
+
+def _wifi_generate_code() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+def _wifi_ensure_code(force_new: bool = False) -> tuple[str, float]:
+    now = time.time()
+    with _wifi_lock:
+        if force_new or not _wifi_state["code"] or now >= _wifi_state["code_expires"]:
+            _wifi_state["code"] = _wifi_generate_code()
+            _wifi_state["code_expires"] = now + 900.0  # 15 минут
+        return _wifi_state["code"], _wifi_state["code_expires"]
+
+
+def _wifi_start_udp_responder(http_port: int) -> None:
+    global _wifi_udp_started
+    with _wifi_lock:
+        _wifi_state["http_port"] = int(http_port or 8000)
+        if _wifi_udp_started:
+            return
+        _wifi_udp_started = True
+
+    def _udp_loop():
+        try:
+            sock = _wifi_socket.socket(_wifi_socket.AF_INET, _wifi_socket.SOCK_DGRAM)
+            sock.setsockopt(_wifi_socket.SOL_SOCKET, _wifi_socket.SO_REUSEADDR, 1)
+            sock.bind(("", _WIFI_UDP_PORT))
+            sock.settimeout(2.0)
+        except Exception as exc:
+            log.debug("Wi-Fi UDP responder bind skipped: %s", exc)
+            return
+        while True:
+            try:
+                data, addr = sock.recvfrom(512)
+                msg = data.decode("utf-8", errors="ignore").strip()
+                if msg.startswith("RIFT_PAIR:"):
+                    req_code = msg.split(":", 1)[1].strip().upper()
+                    with _wifi_lock:
+                        active_code = _wifi_state["code"]
+                        valid = bool(active_code) and time.time() < _wifi_state["code_expires"]
+                        port = _wifi_state["http_port"]
+                    if valid and req_code == active_code:
+                        acc = _wifi_load_account()
+                        reply = json.dumps({
+                            "app": "Rift",
+                            "ip": _wifi_get_local_ip(),
+                            "port": port,
+                            "name": acc.get("account_name") or "Rift",
+                        }, ensure_ascii=False).encode("utf-8")
+                        sock.sendto(reply, addr)
+            except _wifi_socket.timeout:
+                continue
+            except Exception:
+                continue
+
+    threading.Thread(target=_udp_loop, name="rift-wifi-udp", daemon=True).start()
+
+
+def _wifi_discover_peer_by_code(code: str, timeout: float = 2.5) -> dict | None:
+    sock = _wifi_socket.socket(_wifi_socket.AF_INET, _wifi_socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(_wifi_socket.SOL_SOCKET, _wifi_socket.SO_BROADCAST, 1)
+        sock.settimeout(0.5)
+        payload = f"RIFT_PAIR:{code.upper()}".encode("utf-8")
+        targets = ["255.255.255.255"]
+        my_ip = _wifi_get_local_ip()
+        parts = my_ip.split(".")
+        if len(parts) == 4:
+            targets.append(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for t_ip in targets:
+                try:
+                    sock.sendto(payload, (t_ip, _WIFI_UDP_PORT))
+                except Exception:
+                    pass
+            try:
+                raw, addr = sock.recvfrom(1024)
+                info = json.loads(raw.decode("utf-8", errors="ignore"))
+                if isinstance(info, dict) and info.get("app") == "Rift":
+                    info["ip"] = info.get("ip") or addr[0]
+                    return info
+            except _wifi_socket.timeout:
+                continue
+            except Exception:
+                continue
+    finally:
+        sock.close()
+    return None
+
+
+@app.route("/api/wifi/account", methods=["GET", "POST"])
+def api_wifi_account():
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        acc = _wifi_load_account()
+        if "account_name" in data:
+            acc["account_name"] = str(data["account_name"] or "").strip()[:40] or acc["account_name"]
+        atomic_write_json(WIFI_ACCOUNT_FILE, acc)
+        return jsonify({"ok": True, "account_name": acc["account_name"]})
+
+    acc = _wifi_load_account()
+    code, exp = _wifi_ensure_code(force_new=False)
+    port = request.host.split(":")[-1] if ":" in request.host else "8000"
+    try:
+        port_int = int(port)
+    except ValueError:
+        port_int = 8000
+    _wifi_start_udp_responder(port_int)
+    return jsonify({
+        "account_name": acc.get("account_name") or "Мой Rift",
+        "ip": _wifi_get_local_ip(),
+        "port": port_int,
+        "code": code,
+        "expires_in": max(0, int(exp - time.time())),
+        "paired_host": _wifi_state.get("paired_host", ""),
+        "paired_name": _wifi_state.get("paired_name", ""),
+    })
+
+
+@app.route("/api/wifi/pair/start", methods=["POST"])
+def api_wifi_pair_start():
+    code, exp = _wifi_ensure_code(force_new=True)
+    port = request.host.split(":")[-1] if ":" in request.host else "8000"
+    try:
+        port_int = int(port)
+    except ValueError:
+        port_int = 8000
+    _wifi_start_udp_responder(port_int)
+    return jsonify({
+        "ok": True,
+        "code": code,
+        "ip": _wifi_get_local_ip(),
+        "port": port_int,
+        "expires_in": max(0, int(exp - time.time())),
+    })
+
+
+@app.route("/api/wifi/handshake", methods=["POST"])
+def api_wifi_handshake():
+    data = request.get_json(silent=True) or {}
+    req_code = str(data.get("code") or "").strip().upper()
+    with _wifi_lock:
+        valid = bool(_wifi_state["code"]) and time.time() < _wifi_state["code_expires"] and req_code == _wifi_state["code"]
+    if not valid:
+        return jsonify({"ok": False, "error": "Неверный или устаревший 6-значный код"}), 403
+
+    acc = _wifi_load_account()
+    with get_db() as conn:
+        likes_cnt = conn.execute("SELECT COUNT(*) AS c FROM likes").fetchone()["c"]
+        pls = []
+        for p in conn.execute("SELECT id, name, description FROM playlists ORDER BY created_at DESC").fetchall():
+            cnt = conn.execute("SELECT COUNT(*) AS c FROM playlist_tracks WHERE playlist_id = ?", (p["id"],)).fetchone()["c"]
+            pls.append({"id": p["id"], "name": p["name"], "description": p["description"] or "", "count": cnt})
+    return jsonify({
+        "ok": True,
+        "account_name": acc.get("account_name") or "Rift",
+        "likes_count": likes_cnt,
+        "playlists": pls,
+    })
+
+
+@app.route("/api/wifi/library")
+def api_wifi_library():
+    req_code = str(request.args.get("code") or "").strip().upper()
+    with _wifi_lock:
+        valid = bool(_wifi_state["code"]) and time.time() < _wifi_state["code_expires"] and req_code == _wifi_state["code"]
+    if not valid:
+        return jsonify({"error": "Неверный код доступа"}), 403
+
+    want_likes = request.args.get("likes", "1") == "1"
+    pl_ids_raw = request.args.get("playlists", "").strip()
+    want_ids = {int(x) for x in pl_ids_raw.split(",") if x.strip().isdigit()} if pl_ids_raw else None
+
+    with get_db() as conn:
+        likes = []
+        if want_likes:
+            likes = [
+                row_to_track(r)
+                for r in conn.execute(
+                    "SELECT t.* FROM likes l JOIN tracks t ON t.id = l.track_id ORDER BY l.added_at DESC"
+                ).fetchall()
+            ]
+        playlists = []
+        for p in conn.execute("SELECT * FROM playlists ORDER BY created_at DESC").fetchall():
+            if want_ids is not None and p["id"] not in want_ids:
+                continue
+            pt = [
+                row_to_track(r)
+                for r in conn.execute(
+                    "SELECT t.* FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = ? ORDER BY pt.position ASC",
+                    (p["id"],),
+                ).fetchall()
+            ]
+            playlists.append({"name": p["name"], "description": p["description"] or "", "tracks": pt})
+    return jsonify({"app": "Rift", "version": 1, "likes": likes, "playlists": playlists, "history": []})
+
+
+@app.route("/api/wifi/pair/connect", methods=["POST"])
+def api_wifi_pair_connect():
+    data = request.get_json(silent=True) or {}
+    code = str(data.get("code") or "").strip().upper()
+    manual_host = str(data.get("host") or "").strip()
+    if len(code) != 6:
+        return jsonify({"ok": False, "error": "Код должен состоять ровно из 6 символов"}), 400
+
+    target_base = ""
+    if manual_host:
+        if not manual_host.startswith("http://") and not manual_host.startswith("https://"):
+            manual_host = "http://" + manual_host
+        if manual_host.count(":") == 1:
+            manual_host += ":8000"
+        target_base = manual_host.rstrip("/")
+    else:
+        peer = _wifi_discover_peer_by_code(code, timeout=2.6)
+        if not peer:
+            return jsonify({
+                "ok": False,
+                "error": "Устройство с таким кодом не найдено в Wi-Fi сети. Проверь, что оба устройства на одном Wi-Fi, или укажи IP вручную.",
+            }), 404
+        target_base = f"http://{peer['ip']}:{peer.get('port', 8000)}"
+
+    try:
+        r = HTTP_SESSION.post(f"{target_base}/api/wifi/handshake", json={"code": code}, timeout=(4, 6))
+        resp = r.json()
+        if r.status_code != 200 or not resp.get("ok"):
+            return jsonify({"ok": False, "error": resp.get("error") or "Устройство отклонило код"}), 403
+        with _wifi_lock:
+            _wifi_state["paired_host"] = target_base
+            _wifi_state["paired_code"] = code
+            _wifi_state["paired_name"] = resp.get("account_name") or target_base
+        return jsonify({
+            "ok": True,
+            "host": target_base,
+            "account_name": resp.get("account_name") or "Rift",
+            "likes_count": resp.get("likes_count", 0),
+            "playlists": resp.get("playlists") or [],
+        })
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"Не удалось подключиться к {target_base}: {exc}"}), 502
+
+
+@app.route("/api/wifi/transfer", methods=["POST"])
+def api_wifi_transfer():
+    data = request.get_json(silent=True) or {}
+    host = str(data.get("host") or _wifi_state.get("paired_host") or "").strip().rstrip("/")
+    code = str(data.get("code") or _wifi_state.get("paired_code") or "").strip().upper()
+    include_likes = bool(data.get("likes", True))
+    pl_ids = [str(x) for x in (data.get("playlist_ids") or []) if str(x).isdigit()]
+    if not host or len(code) != 6:
+        return jsonify({"ok": False, "error": "Сначала подключись к устройству по 6-значному коду"}), 400
+
+    params = {"code": code, "likes": "1" if include_likes else "0"}
+    if pl_ids:
+        params["playlists"] = ",".join(pl_ids)
+    try:
+        r = HTTP_SESSION.get(f"{host}/api/wifi/library", params=params, timeout=(5, 25))
+        if r.status_code != 200:
+            return jsonify({"ok": False, "error": "Не удалось получить плейлисты с устройства"}), r.status_code
+        payload = r.json()
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"Ошибка передачи по Wi-Fi: {exc}"}), 502
+
+    now = time.time()
+    imported_likes = 0
+    imported_playlists = 0
+    with get_db() as conn:
+        for idx, t in enumerate(payload.get("likes") or []):
+            if isinstance(t, dict) and t.get("id"):
+                upsert_track(conn, t)
+                conn.execute("INSERT OR IGNORE INTO likes (track_id, added_at) VALUES (?, ?)", (str(t["id"]), now - idx))
+                imported_likes += 1
+        for pl in payload.get("playlists") or []:
+            if not isinstance(pl, dict) or not pl.get("name"):
+                continue
+            cur = conn.execute(
+                "INSERT INTO playlists (name, description, created_at) VALUES (?, ?, ?)",
+                (str(pl["name"])[:80], str(pl.get("description") or "")[:240], now),
+            )
+            pid = cur.lastrowid
+            imported_playlists += 1
+            for pos, t in enumerate(pl.get("tracks") or []):
+                if isinstance(t, dict) and t.get("id"):
+                    upsert_track(conn, t)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
+                        (pid, str(t["id"]), pos, now),
+                    )
+    return jsonify({
+        "ok": True,
+        "imported_likes": imported_likes,
+        "imported_playlists": imported_playlists,
+    })
+
+
 # WEB UI ROUTES (SEPARATE TEMPLATES & STATIC ASSETS)
 # ==============================================================================
 

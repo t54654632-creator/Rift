@@ -97,7 +97,7 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_NO_CACHE
-                userAgentString = "$userAgentString RiftAndroid/8.1.6"
+                userAgentString = "$userAgentString RiftAndroid/8.2.2"
             }
             addJavascriptInterface(RiftAndroidBridge(), "RiftAndroid")
             webViewClient = object : WebViewClient() {
@@ -234,6 +234,7 @@ class MainActivity : AppCompatActivity() {
                     putExtra("album", obj.optString("album", ""))
                     putExtra("cover", obj.optString("cover", ""))
                     putExtra("playing", obj.optBoolean("playing", false))
+                    putExtra("liked", obj.optBoolean("liked", false))
                     putExtra("duration_ms", (obj.optDouble("duration", 0.0) * 1000.0).toLong())
                     putExtra("position_ms", (obj.optDouble("current_time", 0.0) * 1000.0).toLong())
                 }

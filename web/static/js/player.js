@@ -2171,36 +2171,21 @@ async function renderHomeView() {
 
     const ws = state.waveSettings;
     main.innerHTML = `
-        <section class="portal-banner">
-            <div class="portal-content">
-                <div class="portal-kicker">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
-                    Rift · Яндекс Музыка + SoundCloud + YouTube Music
-                </div>
-                <h1 class="portal-title">Моя волна и музыка без лишнего</h1>
-                <p class="portal-desc">${state.ymEnabled
-                    ? 'Яндекс Музыка (320 кбит/с), SoundCloud без токена и YouTube Music. Включай «Незнакомое», волну по любой песне или исполнителю и настраивай вайб под себя.'
-                    : 'SoundCloud и YouTube Music работают сразу без токена. Добавь токен в настройках (⚙), чтобы включить Яндекс Музыку (320 кбит/с) и Мою волну.'}</p>
-                <div style="margin-top:10px;"><span class="active-wave-banner">⚡ Сейчас выбрано: ${esc(describeWaveSettings())}</span></div>
+        <div class="wave-compact-bar">
+            <div class="wave-compact-left">
+                <button class="wave-compact-play ${state.ymEnabled ? 'ym-mode' : ''}" onclick="launchSmartWave()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                    Моя волна
+                </button>
+                <span class="wave-compact-meta">${esc(describeWaveSettings())}</span>
             </div>
-            <div class="portal-actions">
-                <button class="portal-cta ${state.ymEnabled ? 'ym-cta' : ''}" onclick="launchSmartWave()">▶ Моя волна</button>
-                <button class="btn-ghost" onclick="openWaveTunerModal()">🎛 Настроить волну</button>
+            <div class="wave-compact-chips">
+                <button class="wave-chip ${ws.diversity === 'discover' ? 'active' : ''}" onclick="quickLaunchWavePreset({diversity:'discover', station:'user:onyourwave', stationLabel:'Моя волна'})">Незнакомое</button>
+                <button class="wave-chip ${ws.diversity === 'favorite' ? 'active' : ''}" onclick="quickLaunchWavePreset({diversity:'favorite', station:'user:onyourwave', stationLabel:'Моя волна'})">Любимое</button>
+                <button class="wave-chip ${ws.mood_energy === 'active' ? 'active' : ''}" onclick="quickLaunchWavePreset({mood_energy:'active', station:'user:onyourwave', stationLabel:'Моя волна'})">Бодрое</button>
+                <button class="wave-chip ${ws.mood_energy === 'calm' ? 'active' : ''}" onclick="quickLaunchWavePreset({mood_energy:'calm', station:'user:onyourwave', stationLabel:'Моя волна'})">Спокойное</button>
+                <button class="wave-chip" onclick="openWaveTunerModal()">Настроить</button>
             </div>
-        </section>
-
-        <div class="filter-pills" style="margin-top:-8px;margin-bottom:18px;">
-            <button class="filter-pill ym ${ws.diversity === 'discover' ? 'active' : ''}" onclick="quickLaunchWavePreset({diversity:'discover', station:'user:onyourwave', stationLabel:'Моя волна'})">✨ Незнакомое</button>
-            <button class="filter-pill ym ${ws.diversity === 'default' && ws.mood_energy === 'all' && ws.station === 'user:onyourwave' ? 'active' : ''}" onclick="quickLaunchWavePreset({diversity:'default', mood_energy:'all', language:'any', station:'user:onyourwave', stationLabel:'Моя волна'})">⚖️ Баланс</button>
-            <button class="filter-pill ym ${ws.diversity === 'favorite' ? 'active' : ''}" onclick="quickLaunchWavePreset({diversity:'favorite', station:'user:onyourwave', stationLabel:'Моя волна'})">❤️ Любимое</button>
-            <button class="filter-pill ym ${ws.diversity === 'popular' ? 'active' : ''}" onclick="quickLaunchWavePreset({diversity:'popular', station:'user:onyourwave', stationLabel:'Моя волна'})">🔥 Популярное</button>
-            <button class="filter-pill ym ${ws.mood_energy === 'active' ? 'active' : ''}" onclick="quickLaunchWavePreset({mood_energy:'active', station:'user:onyourwave', stationLabel:'Моя волна'})">⚡ Бодрое</button>
-            <button class="filter-pill ym ${ws.mood_energy === 'fun' ? 'active' : ''}" onclick="quickLaunchWavePreset({mood_energy:'fun', station:'user:onyourwave', stationLabel:'Моя волна'})">🎉 Весёлое</button>
-            <button class="filter-pill ym ${ws.mood_energy === 'calm' ? 'active' : ''}" onclick="quickLaunchWavePreset({mood_energy:'calm', station:'user:onyourwave', stationLabel:'Моя волна'})">🌙 Спокойное</button>
-            <button class="filter-pill ym ${ws.mood_energy === 'sad' ? 'active' : ''}" onclick="quickLaunchWavePreset({mood_energy:'sad', station:'user:onyourwave', stationLabel:'Моя волна'})">🌧 Грустное</button>
-            <button class="filter-pill ym ${ws.language === 'russian' ? 'active' : ''}" onclick="quickLaunchWavePreset({language:'russian', station:'user:onyourwave', stationLabel:'Моя волна'})">🇷🇺 Русское</button>
-            <button class="filter-pill ym ${ws.language === 'not-russian' ? 'active' : ''}" onclick="quickLaunchWavePreset({language:'not-russian', station:'user:onyourwave', stationLabel:'Моя волна'})">🌍 Иностранное</button>
-            <button class="filter-pill" onclick="openWaveTunerModal()">🎛 По песне / артисту / жанрам...</button>
         </div>
 
         <div id="taste-mix-box">
@@ -2636,6 +2621,7 @@ function renderLibraryView() {
             <h1 class="section-title" style="font-size:26px;">Медиатека</h1>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn-primary" onclick="openCreatePlaylistModal()">+ Плейлист</button>
+                <button class="btn-ghost" onclick="openImportUrlModal()">По ссылке</button>
                 <button class="btn-ghost" onclick="exportLibrary()">Экспорт</button>
                 <button class="btn-ghost" onclick="document.getElementById('import-file').click()">Импорт</button>
             </div>
@@ -3631,6 +3617,8 @@ async function runIslandCommandLoop() {
                 if (item.cmd === 'toggle') togglePlay();
                 else if (item.cmd === 'next') nextTrack();
                 else if (item.cmd === 'prev') prevTrack();
+                else if (item.cmd === 'play') { if (audio && audio.paused) togglePlay(); }
+                else if (item.cmd === 'pause') { if (audio && !audio.paused) togglePlay(); }
                 else if (item.cmd === 'like') toggleCurrentLike();
                 else if (item.cmd === 'dislike') toggleCurrentDislike();
                 else if (item.cmd === 'mute') toggleMute();
@@ -3751,7 +3739,7 @@ if (isAndroidApp) {
 }
 
 window.riftHandleBack = function () {
-    const openModals = ['modal-wave-tuner', 'modal-settings', 'modal-eq', 'modal-add-pl', 'modal-create-pl'];
+    const openModals = ['modal-import-url', 'modal-wifi-sync', 'modal-wave-tuner', 'modal-settings', 'modal-eq', 'modal-add-pl', 'modal-create-pl'];
     for (const id of openModals) {
         if (document.getElementById(id)?.classList.contains('open')) {
             closeModal(id);
@@ -3776,3 +3764,338 @@ window.riftHandleBack = function () {
     }
     return false;
 };
+
+
+// ==============================================================================
+// v8.2.0 — CUSTOM THEMES, WI-FI ACCOUNT SYNC (6-CHAR CODE) & SLEEP TIMER
+// ==============================================================================
+
+let customThemeState = {
+    enabled: false,
+    name: 'Моя тема',
+    accent: '#1ed760',
+    bg: '#0a0a0d',
+    sidebar: '#0d0d12',
+    card: '#14141a',
+    text: '#f5f7fa',
+    bg_image: '',
+    bg_opacity: 0.25,
+};
+
+function applyCustomThemeVars(ct) {
+    const root = document.documentElement;
+    if (!ct || !ct.enabled) {
+        ['--accent', '--bg', '--bg-sidebar', '--card', '--text', '--custom-bg-image'].forEach((v) => root.style.removeProperty(v));
+        document.body.classList.remove('has-custom-wallpaper');
+        return;
+    }
+    if (ct.accent) root.style.setProperty('--accent', ct.accent);
+    if (ct.bg) root.style.setProperty('--bg', ct.bg);
+    if (ct.sidebar) root.style.setProperty('--bg-sidebar', ct.sidebar);
+    if (ct.card) root.style.setProperty('--card', ct.card);
+    if (ct.text) root.style.setProperty('--text', ct.text);
+    const imgUrl = (ct.bg_image || '').trim();
+    if (imgUrl && /^https?:\/\//i.test(imgUrl)) {
+        root.style.setProperty('--custom-bg-image', `linear-gradient(rgba(10,10,13,${1 - (ct.bg_opacity ?? 0.25)}), rgba(10,10,13,0.92)), url("${imgUrl.replace(/"/g, '')}")`);
+        document.body.classList.add('has-custom-wallpaper');
+    } else {
+        root.style.removeProperty('--custom-bg-image');
+        document.body.classList.remove('has-custom-wallpaper');
+    }
+}
+
+function syncCustomThemeInputs(ct) {
+    const elEn = document.getElementById('ct-enabled');
+    if (elEn) elEn.checked = Boolean(ct.enabled);
+    if (document.getElementById('ct-accent')) document.getElementById('ct-accent').value = ct.accent || '#1ed760';
+    if (document.getElementById('ct-bg')) document.getElementById('ct-bg').value = ct.bg || '#0a0a0d';
+    if (document.getElementById('ct-sidebar')) document.getElementById('ct-sidebar').value = ct.sidebar || '#0d0d12';
+    if (document.getElementById('ct-card')) document.getElementById('ct-card').value = ct.card || '#14141a';
+    if (document.getElementById('ct-text')) document.getElementById('ct-text').value = ct.text || '#f5f7fa';
+    if (document.getElementById('ct-bg-image')) document.getElementById('ct-bg-image').value = ct.bg_image || '';
+}
+
+function readCustomThemeFromInputs() {
+    return {
+        enabled: Boolean(document.getElementById('ct-enabled')?.checked),
+        name: 'Моя тема',
+        accent: document.getElementById('ct-accent')?.value || '#1ed760',
+        bg: document.getElementById('ct-bg')?.value || '#0a0a0d',
+        sidebar: document.getElementById('ct-sidebar')?.value || '#0d0d12',
+        card: document.getElementById('ct-card')?.value || '#14141a',
+        text: document.getElementById('ct-text')?.value || '#f5f7fa',
+        bg_image: (document.getElementById('ct-bg-image')?.value || '').trim(),
+        bg_opacity: 0.28,
+    };
+}
+
+function previewCustomThemeFromInputs() {
+    customThemeState = readCustomThemeFromInputs();
+    applyCustomThemeVars(customThemeState);
+}
+
+async function loadCustomThemeOnBoot() {
+    try {
+        const res = await fetch('/api/settings/theme/custom');
+        if (res.ok) {
+            customThemeState = await res.json();
+            syncCustomThemeInputs(customThemeState);
+            applyCustomThemeVars(customThemeState);
+        }
+    } catch (e) {}
+    const pcNote = document.getElementById('pc-python-notice');
+    if (pcNote && isAndroidApp) pcNote.style.display = 'none';
+}
+
+async function saveCustomTheme() {
+    customThemeState = readCustomThemeFromInputs();
+    applyCustomThemeVars(customThemeState);
+    try {
+        await fetch('/api/settings/theme/custom', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(customThemeState),
+        });
+        toast(customThemeState.enabled ? 'Своя тема сохранена' : 'Стандартная тема возвращена');
+    } catch (e) {
+        toast('Не удалось сохранить тему', true);
+    }
+}
+
+function copyCustomThemeCode() {
+    const ct = readCustomThemeFromInputs();
+    ct.enabled = true;
+    const code = 'RIFT-THEME:' + btoa(unescape(encodeURIComponent(JSON.stringify(ct))));
+    navigator.clipboard?.writeText(code).then(() => toast('Код темы скопирован')).catch(() => prompt('Скопируй код темы:', code));
+}
+
+function importCustomThemeCode() {
+    const raw = prompt('Вставь код темы (RIFT-THEME:...):');
+    if (!raw) return;
+    try {
+        const b64 = raw.trim().replace(/^RIFT-THEME:/i, '');
+        const parsed = JSON.parse(decodeURIComponent(escape(atob(b64))));
+        parsed.enabled = true;
+        customThemeState = Object.assign({}, customThemeState, parsed);
+        syncCustomThemeInputs(customThemeState);
+        applyCustomThemeVars(customThemeState);
+        saveCustomTheme();
+    } catch (e) {
+        toast('Неверный код темы', true);
+    }
+}
+
+function resetCustomTheme() {
+    customThemeState = {
+        enabled: false,
+        name: 'Моя тема',
+        accent: '#1ed760',
+        bg: '#0a0a0d',
+        sidebar: '#0d0d12',
+        card: '#14141a',
+        text: '#f5f7fa',
+        bg_image: '',
+        bg_opacity: 0.25,
+    };
+    syncCustomThemeInputs(customThemeState);
+    applyCustomThemeVars(customThemeState);
+    saveCustomTheme();
+}
+
+// --- WI-FI ACCOUNT & PLAYLIST TRANSFER ---
+let wifiPeerSession = { host: '', code: '' };
+
+async function openWifiSyncModal() {
+    document.getElementById('modal-wifi-sync')?.classList.add('open');
+    switchWifiTab('share');
+    try {
+        const res = await fetch('/api/wifi/account');
+        const data = await res.json();
+        const codeEl = document.getElementById('wifi-my-code');
+        const ipEl = document.getElementById('wifi-my-ip');
+        if (codeEl) codeEl.textContent = data.code || '------';
+        if (ipEl) ipEl.textContent = `Локальный адрес: ${data.ip}:${data.port}`;
+    } catch (e) {
+        toast('Не удалось получить код Wi-Fi', true);
+    }
+}
+
+function switchWifiTab(tab) {
+    ['share', 'connect', 'file'].forEach((t) => {
+        document.getElementById('wtab-' + t)?.classList.toggle('active', t === tab);
+        const pane = document.getElementById('wpane-' + t);
+        if (pane) pane.style.display = t === tab ? 'block' : 'none';
+    });
+}
+
+function copyWifiCode() {
+    const code = (document.getElementById('wifi-my-code')?.textContent || '').trim();
+    if (!code || code === '------') return;
+    navigator.clipboard?.writeText(code).then(() => toast('Код скопирован: ' + code)).catch(() => prompt('Твой 6-значный код:', code));
+}
+
+async function refreshWifiCode() {
+    try {
+        const res = await fetch('/api/wifi/pair/start', { method: 'POST' });
+        const data = await res.json();
+        if (data.code) {
+            document.getElementById('wifi-my-code').textContent = data.code;
+            document.getElementById('wifi-my-ip').textContent = `Локальный адрес: ${data.ip}:${data.port}`;
+            toast('Новый код готов');
+        }
+    } catch (e) {
+        toast('Ошибка обновления кода', true);
+    }
+}
+
+async function connectWifiAccount() {
+    const code = (document.getElementById('wifi-code-input')?.value || '').trim().toUpperCase();
+    const host = (document.getElementById('wifi-host-input')?.value || '').trim();
+    if (code.length !== 6) {
+        toast('Введи ровно 6 символов кода', true);
+        return;
+    }
+    const btn = document.getElementById('btn-wifi-connect');
+    if (btn) { btn.disabled = true; btn.textContent = 'Ищем устройство в Wi-Fi...'; }
+    try {
+        const res = await fetch('/api/wifi/pair/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code, host }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Не удалось подключиться', true);
+            return;
+        }
+        wifiPeerSession = { host: data.host, code };
+        document.getElementById('wifi-peer-name').textContent = `${data.account_name} (${data.host})`;
+        document.getElementById('wifi-peer-likes-cnt').textContent = String(data.likes_count || 0);
+        const listEl = document.getElementById('wifi-peer-playlists');
+        const pls = data.playlists || [];
+        listEl.innerHTML = pls.length
+            ? pls.map((p) => `<label class="wifi-pl-row"><input type="checkbox" class="wifi-pl-chk" value="${p.id}" checked><span>${esc(p.name)} <span style="color:var(--text-muted);">(${p.count})</span></span></label>`).join('')
+            : '<div style="font-size:12px;color:var(--text-muted);padding:6px 4px;">На том устройстве пока нет плейлистов</div>';
+        document.getElementById('wifi-peer-box').style.display = 'block';
+        toast('Устройства связаны по Wi-Fi');
+    } catch (e) {
+        toast('Ошибка подключения по Wi-Fi', true);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Подключиться по Wi-Fi'; }
+    }
+}
+
+async function transferFromWifiPeer() {
+    if (!wifiPeerSession.host || !wifiPeerSession.code) return;
+    const includeLikes = Boolean(document.getElementById('wifi-chk-likes')?.checked);
+    const plIds = Array.from(document.querySelectorAll('.wifi-pl-chk:checked')).map((el) => el.value);
+    const btn = document.getElementById('btn-wifi-transfer');
+    if (btn) { btn.disabled = true; btn.textContent = 'Перекачиваем...'; }
+    try {
+        const res = await fetch('/api/wifi/transfer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                host: wifiPeerSession.host,
+                code: wifiPeerSession.code,
+                likes: includeLikes,
+                playlist_ids: plIds,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Ошибка перекачки', true);
+            return;
+        }
+        await fetchLibrary();
+        closeModal('modal-wifi-sync');
+        toast(`Готово: перенесено ${data.imported_playlists} плейлистов и ${data.imported_likes} лайков`);
+    } catch (e) {
+        toast('Сбой при перекачке плейлистов', true);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Перекачать выбранное'; }
+    }
+}
+
+// --- SLEEP TIMER (ТАЙМЕР СНА) ---
+const SLEEP_STEPS = [0, 15, 30, 45, 60];
+let sleepStepIdx = 0;
+let sleepTimeoutId = null;
+let sleepEndsAt = 0;
+let sleepTickId = null;
+
+function cycleSleepTimer() {
+    sleepStepIdx = (sleepStepIdx + 1) % SLEEP_STEPS.length;
+    const mins = SLEEP_STEPS[sleepStepIdx];
+    if (sleepTimeoutId) { clearTimeout(sleepTimeoutId); sleepTimeoutId = null; }
+    if (sleepTickId) { clearInterval(sleepTickId); sleepTickId = null; }
+    const badge = document.getElementById('sleep-timer-badge');
+    if (!mins) {
+        sleepEndsAt = 0;
+        if (badge) badge.style.display = 'none';
+        toast('Таймер сна выключен');
+        return;
+    }
+    sleepEndsAt = Date.now() + mins * 60 * 1000;
+    const updateBadge = () => {
+        if (!badge) return;
+        const left = Math.max(0, Math.ceil((sleepEndsAt - Date.now()) / 60000));
+        badge.textContent = left + 'м';
+        badge.style.display = left > 0 ? 'inline' : 'none';
+    };
+    updateBadge();
+    sleepTickId = setInterval(updateBadge, 15000);
+    sleepTimeoutId = setTimeout(() => {
+        if (audio && !audio.paused) audio.pause();
+        sleepStepIdx = 0;
+        sleepEndsAt = 0;
+        if (badge) badge.style.display = 'none';
+        if (sleepTickId) { clearInterval(sleepTickId); sleepTickId = null; }
+        toast('Таймер сна: музыка остановлена');
+    }, mins * 60 * 1000);
+    toast(`Таймер сна: ${mins} мин`);
+}
+
+loadCustomThemeOnBoot();
+
+
+// --- IMPORT PLAYLIST BY URL (YM / SOUNDCLOUD / YOUTUBE MUSIC) ---
+function openImportUrlModal() {
+    const inp = document.getElementById('import-url-input');
+    const nm = document.getElementById('import-url-name');
+    if (inp) inp.value = '';
+    if (nm) nm.value = '';
+    document.getElementById('modal-import-url')?.classList.add('open');
+    setTimeout(() => inp?.focus(), 60);
+}
+
+async function submitImportPlaylistUrl() {
+    const url = (document.getElementById('import-url-input')?.value || '').trim();
+    const name = (document.getElementById('import-url-name')?.value || '').trim();
+    if (!url) {
+        toast('Вставь ссылку на плейлист', true);
+        return;
+    }
+    const btn = document.getElementById('btn-import-url-go');
+    if (btn) { btn.disabled = true; btn.textContent = 'Загружаем...'; }
+    try {
+        const res = await fetch('/api/playlists/import_url', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url, name }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Не удалось импортировать плейлист', true);
+            return;
+        }
+        closeModal('modal-import-url');
+        await fetchLibrary();
+        toast(`Импортировано: ${data.name} (${data.imported_tracks} треков · ${data.source})`);
+        if (data.playlist_id) openPlaylistView(data.playlist_id);
+    } catch (e) {
+        toast('Ошибка сети при импорте плейлиста', true);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Импортировать'; }
+    }
+}

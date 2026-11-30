@@ -8,6 +8,10 @@ import os
 import shutil
 import subprocess
 import sys
+
+# Для запуска десктопной версии из исходников на ПК требуется Python 3.14 или выше
+if not getattr(sys, "frozen", False) and sys.version_info < (3, 14):
+    print("[Rift] Внимание: для корректной работы ПК-версии нужен Python не ниже 3.14 (скачать: https://www.python.org/downloads/)")
 import tempfile
 import time
 import traceback

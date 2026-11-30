@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0a0a0d">
-<title>Rift — Футуристичный музыкальный портал</title>
+<title>Rift</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2300f5d4'/%3E%3Cstop offset='50%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%23d946ef'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23080912' stroke='url(%23g)' stroke-width='2.5'/%3E%3Cpolygon points='32,9 51,20 51,44 32,55 13,44 13,20' fill='%230d1020' stroke='%2367e8f9' stroke-width='2'/%3E%3Cpolygon points='20,44 29,18 34,18 26,44' fill='%2300f5d4'/%3E%3Cpolygon points='44,20 35,46 30,46 38,20' fill='%23d946ef'/%3E%3Cpolygon points='28,25 41,32 28,39 31,32' fill='%23ffffff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/css/player.css?v={{ app_version }}">
 </head>
@@ -35,7 +35,7 @@
             </div>
             <div>
                 <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
-                <div class="brand-tag">v8.1.6 · CROSS-PLATFORM</div>
+                <div class="brand-tag">v8.2.2</div>
             </div>
         </div>
 
@@ -55,6 +55,10 @@
             <button class="nav-item ym-item" onclick="openWaveTunerModal()">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
                 Настроить волну
+            </button>
+            <button class="nav-item" id="nav-wifi-sync" onclick="openWifiSyncModal()">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                Wi-Fi аккаунт
             </button>
         </nav>
 
@@ -107,7 +111,7 @@
             </div>
             <div class="topbar-right">
                 <button class="btn-ghost island-on" id="btn-island-toggle" style="padding:7px 10px;font-size:12px;" onclick="toggleDesktopIsland()" title="Включить / скрыть Островок наверху экрана">
-                    <span>🏝 Островок</span>
+                    <span>Островок</span>
                 </button>
                 <div class="theme-switch" id="theme-switch" role="radiogroup" aria-label="Выбор темы">
                     <button type="button" class="theme-sw-opt active" id="theme-opt-oled" onclick="applyTheme('oled', true)" title="OLED — глубокий чёрный с неоновыми акцентами">OLED</button>
@@ -121,7 +125,7 @@
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
                 <button class="btn-ghost" style="padding:7px 11px;font-size:12px;" onclick="openWaveTunerModal()" title="Настроить Мою волну (Незнакомое, Любимое, Бодрое, по песне/артисту)">
-                    <span>🎛 Настроить</span>
+                    <span>Волна</span>
                 </button>
                 <button class="wave-pill-btn" id="topbar-wave-btn" onclick="launchSmartWave()" title="Запустить Мою волну с выбранными настройками">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
@@ -169,8 +173,8 @@
     <div class="player-left" onclick="openYmStage()" style="cursor:pointer;" title="Открыть экран прослушивания с текстом и обложкой (L)">
         <img id="np-cover" class="np-cover" src="" alt="">
         <div class="np-meta">
-            <div id="np-title" class="np-title">Портал Rift готов</div>
-            <div id="np-artist" class="np-artist">Выберите трек или включите Волну</div>
+            <div id="np-title" class="np-title">Ничего не играет</div>
+            <div id="np-artist" class="np-artist">Включи трек или волну</div>
             <div id="np-status" class="np-status"></div>
         </div>
         <button class="tr-act-btn wave-btn" title="Моя волна по этой песне" onclick="event.stopPropagation(); launchWaveByCurrentTrack()">
@@ -224,6 +228,10 @@
     </div>
 
     <div class="player-right">
+                <button class="ctrl-btn" id="btn-sleep-timer" title="Таймер сна" onclick="cycleSleepTimer()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span id="sleep-timer-badge" style="font-size:10px;font-weight:700;margin-left:2px;display:none;"></span>
+        </button>
         <button class="ctrl-btn" id="btn-eq" title="Эквалайзер (E)" onclick="openEqModal()">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
         </button>
@@ -277,8 +285,8 @@
     </div>
     <div class="fs-info">
         <div style="min-width:0;flex:1;">
-            <div id="fs-title" class="fs-title">Портал Rift</div>
-            <div id="fs-artist" class="fs-artist">Выберите трек</div>
+            <div id="fs-title" class="fs-title">Rift</div>
+            <div id="fs-artist" class="fs-artist">Включи трек</div>
         </div>
         <div style="display:flex;align-items:center;gap:4px;">
             <button class="tr-act-btn" id="btn-fs-dislike" onclick="toggleCurrentDislike()" title="Дизлайк">
@@ -397,8 +405,8 @@
                 <img id="stage-cover" class="ym-avatar-img" src="" alt="">
             </div>
             <div class="ym-stage-track-meta">
-                <div id="stage-title" class="ym-stage-title">Портал Rift</div>
-                <div id="stage-artist" class="ym-stage-artist">Выберите трек</div>
+                <div id="stage-title" class="ym-stage-title">Rift</div>
+                <div id="stage-artist" class="ym-stage-artist">Включи трек</div>
             </div>
             <div class="ym-stage-controls">
                 <div class="wave-row" style="max-width:100%;">
@@ -527,6 +535,42 @@
             </div>
         </div>
 
+        <div class="custom-theme-settings-block" style="border-top:1px solid var(--border);margin:14px 0 12px;padding-top:14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+                <div style="font-size:13.5px;font-weight:800;color:var(--text);">Своя тема оформления</div>
+                <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;cursor:pointer;">
+                    <input id="ct-enabled" type="checkbox" onchange="previewCustomThemeFromInputs()" style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer;">
+                    <span>Вкл</span>
+                </label>
+            </div>
+            <div class="ct-color-grid">
+                <label class="ct-color-item"><span>Акцент</span><input type="color" id="ct-accent" value="#1ed760" oninput="previewCustomThemeFromInputs()"></label>
+                <label class="ct-color-item"><span>Фон</span><input type="color" id="ct-bg" value="#0a0a0d" oninput="previewCustomThemeFromInputs()"></label>
+                <label class="ct-color-item"><span>Меню</span><input type="color" id="ct-sidebar" value="#0d0d12" oninput="previewCustomThemeFromInputs()"></label>
+                <label class="ct-color-item"><span>Карточки</span><input type="color" id="ct-card" value="#14141a" oninput="previewCustomThemeFromInputs()"></label>
+                <label class="ct-color-item"><span>Текст</span><input type="color" id="ct-text" value="#f5f7fa" oninput="previewCustomThemeFromInputs()"></label>
+            </div>
+            <input id="ct-bg-image" class="modal-input" type="text" placeholder="Ссылка на фоновую картинку (необязательно)" oninput="previewCustomThemeFromInputs()" style="margin-top:8px;margin-bottom:6px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="saveCustomTheme()">Сохранить тему</button>
+                <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="copyCustomThemeCode()">Скопировать код</button>
+                <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="importCustomThemeCode()">Вставить код</button>
+                <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="resetCustomTheme()">Сброс</button>
+            </div>
+        </div>
+
+        <div class="wifi-quick-settings-block" style="border-top:1px solid var(--border);margin:12px 0;padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div>
+                <div style="font-size:13px;font-weight:800;color:var(--text);">Wi-Fi аккаунт и перекачка</div>
+                <div style="font-size:11.5px;color:var(--text-sub);">Свяжи ПК и телефон по 6-значному коду</div>
+            </div>
+            <button type="button" class="btn-ghost" style="padding:7px 12px;font-size:12px;" onclick="closeModal('modal-settings'); openWifiSyncModal();">Открыть</button>
+        </div>
+
+        <div id="pc-python-notice" class="pc-python-notice">
+            <b>Для ПК-версии:</b> если запускаешь Rift из исходников на Windows, нужен <b>Python не ниже 3.14</b> — на более старых версиях приложение на ПК не работает.
+        </div>
+
         <div class="modal-actions">
             <button class="btn-ghost" onclick="closeModal('modal-settings')">Закрыть</button>
             <button class="btn-primary ym" onclick="saveSettingsTokens()">Сохранить и применить</button>
@@ -578,6 +622,95 @@
         <div class="modal-actions" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
             <button class="btn-ghost" onclick="resetWaveSettings()">Сбросить</button>
             <button class="btn-primary ym" onclick="applyAndLaunchTunedWave()">▶ Запустить Мою волну</button>
+        </div>
+    </div>
+</div>
+
+
+<!-- WI-FI ACCOUNT & PLAYLIST TRANSFER MODAL -->
+<div class="modal-bg" id="modal-wifi-sync" onclick="if(event.target===this) closeModal('modal-wifi-sync')">
+    <div class="modal-box" style="max-width:500px;">
+        <div class="eq-top-row" style="margin-bottom:12px;">
+            <div>
+                <div class="modal-title" style="margin-bottom:2px;">Wi-Fi аккаунт и перекачка</div>
+                <div style="font-size:12px;color:var(--text-sub);">Синхронизация плейлистов и лайков в одной Wi-Fi сети</div>
+            </div>
+            <button class="ctrl-btn" onclick="closeModal('modal-wifi-sync')">✕</button>
+        </div>
+
+        <div class="wifi-tabs">
+            <button type="button" class="wifi-tab active" id="wtab-share" onclick="switchWifiTab('share')">Мой код</button>
+            <button type="button" class="wifi-tab" id="wtab-connect" onclick="switchWifiTab('connect')">Войти по коду</button>
+            <button type="button" class="wifi-tab" id="wtab-file" onclick="switchWifiTab('file')">Из файла</button>
+        </div>
+
+        <div id="wpane-share" class="wifi-pane">
+            <div style="font-size:12.5px;color:var(--text-sub);line-height:1.45;margin-bottom:10px;">
+                Введи этот 6-значный код на другом устройстве (телефоне или ПК) в той же Wi-Fi сети, чтобы перекачать плейлисты и «Мне нравится».
+            </div>
+            <div class="wifi-code-box">
+                <div id="wifi-my-code" class="wifi-code-val tabular">------</div>
+                <div id="wifi-my-ip" class="wifi-code-ip">Определяем IP...</div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:10px;">
+                <button type="button" class="btn-primary" style="flex:1;" onclick="copyWifiCode()">Скопировать код</button>
+                <button type="button" class="btn-ghost" onclick="refreshWifiCode()">Обновить код</button>
+            </div>
+        </div>
+
+        <div id="wpane-connect" class="wifi-pane" style="display:none;">
+            <div style="font-size:12.5px;color:var(--text-sub);line-height:1.45;margin-bottom:10px;">
+                Введи 6 символов с устройства, на котором уже есть твой аккаунт и плейлисты:
+            </div>
+            <input id="wifi-code-input" class="modal-input wifi-code-input" type="text" maxlength="6" placeholder="Например: A7K9M2" autocomplete="off">
+            <input id="wifi-host-input" class="modal-input" type="text" placeholder="IP:порт вручную (необязательно, например 192.168.1.15:8000)" style="font-size:12.5px;">
+            <button type="button" class="btn-primary" id="btn-wifi-connect" style="width:100%;" onclick="connectWifiAccount()">Подключиться по Wi-Fi</button>
+
+            <div id="wifi-peer-box" style="display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+                <div style="font-size:13px;font-weight:700;margin-bottom:8px;">Подключено к: <span id="wifi-peer-name" style="color:var(--accent);"></span></div>
+                <label class="wifi-pl-row">
+                    <input type="checkbox" id="wifi-chk-likes" checked>
+                    <span>Мне нравится (<b id="wifi-peer-likes-cnt">0</b> треков)</span>
+                </label>
+                <div id="wifi-peer-playlists" style="max-height:180px;overflow-y:auto;margin:6px 0 10px;"></div>
+                <button type="button" class="btn-primary ym" id="btn-wifi-transfer" style="width:100%;" onclick="transferFromWifiPeer()">Перекачать выбранное</button>
+            </div>
+        </div>
+
+        <div id="wpane-file" class="wifi-pane" style="display:none;">
+            <div style="font-size:12.5px;color:var(--text-sub);line-height:1.5;margin-bottom:12px;">
+                Встроенный импорт понимает файлы напрямую без конвертеров:<br>
+                • Бэкап <b>Rift JSON</b><br>
+                • Плейлист <b>YouTube Music</b> (из <code>yt-dlp</code>)<br>
+                • Плейлист <b>Яндекс Музыки</b> (JSON)
+            </div>
+            <div style="display:flex;gap:8px;flex-direction:column;"><button type="button" class="btn-primary" style="width:100%;" onclick="closeModal('modal-wifi-sync'); openImportUrlModal();">Вставить ссылку на плейлист (ЯМ / SC / YTM)</button><button type="button" class="btn-ghost" style="width:100%;" onclick="document.getElementById('import-file').click()">Выбрать JSON-файл</button></div>
+        </div>
+    </div>
+</div>
+
+
+<!-- IMPORT PLAYLIST BY URL MODAL (YM / SOUNDCLOUD / YOUTUBE MUSIC) -->
+<div class="modal-bg" id="modal-import-url" onclick="if(event.target===this) closeModal('modal-import-url')">
+    <div class="modal-box" style="max-width:460px;">
+        <div class="eq-top-row" style="margin-bottom:10px;">
+            <div>
+                <div class="modal-title" style="margin-bottom:2px;">Импорт плейлиста по ссылке</div>
+                <div style="font-size:12px;color:var(--text-sub);">Яндекс Музыка, SoundCloud или YouTube Music</div>
+            </div>
+            <button class="ctrl-btn" onclick="closeModal('modal-import-url')">✕</button>
+        </div>
+        <input id="import-url-input" class="modal-input" type="url" placeholder="Вставь ссылку на плейлист (https://...)" autocomplete="off" onkeydown="if(event.key==='Enter') submitImportPlaylistUrl()">
+        <input id="import-url-name" class="modal-input" type="text" placeholder="Своё название (необязательно)" maxlength="80">
+        <div style="font-size:11.5px;color:var(--text-sub);line-height:1.45;margin-bottom:12px;">
+            Поддерживаются открытые плейлисты и сеты:<br>
+            • <code>music.youtube.com/playlist?list=...</code><br>
+            • <code>soundcloud.com/.../sets/...</code><br>
+            • <code>music.yandex.ru/users/.../playlists/...</code> и <code>/playlists/lk...</code>
+        </div>
+        <div class="modal-actions">
+            <button type="button" class="btn-ghost" onclick="closeModal('modal-import-url')">Отмена</button>
+            <button type="button" class="btn-primary" id="btn-import-url-go" onclick="submitImportPlaylistUrl()">Импортировать</button>
         </div>
     </div>
 </div>
