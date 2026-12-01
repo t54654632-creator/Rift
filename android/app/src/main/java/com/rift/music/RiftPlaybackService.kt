@@ -12,8 +12,6 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -60,7 +58,6 @@ class RiftPlaybackService : Service() {
 
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var audioManager: AudioManager
-    private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var curTitle: String = "Rift"
@@ -73,7 +70,6 @@ class RiftPlaybackService : Service() {
     private var curDurationMs: Long = 0L
     private var curPositionMs: Long = 0L
 
-    private var pausedByFocusLoss: Boolean = false
     private var pausedByCallMode: Boolean = false
     private var noisyRegistered: Boolean = false
     private var modeListener: Any? = null
@@ -82,28 +78,6 @@ class RiftPlaybackService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && curPlaying) {
                 dispatchCommand("pause")
-            }
-        }
-    }
-
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                pausedByFocusLoss = false
-                if (curPlaying) dispatchCommand("pause")
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (curPlaying) {
-                    pausedByFocusLoss = true
-                    dispatchCommand("pause")
-                }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (pausedByFocusLoss && !isCallAudioMode()) {
-                    pausedByFocusLoss = false
-                    dispatchCommand("play")
-                }
             }
         }
     }
@@ -125,7 +99,6 @@ class RiftPlaybackService : Service() {
             when (intent.action) {
                 ACTION_CMD_PREV -> dispatchCommand("prev")
                 ACTION_CMD_TOGGLE -> {
-                    pausedByFocusLoss = false
                     pausedByCallMode = false
                     dispatchCommand("toggle")
                 }
@@ -153,13 +126,11 @@ class RiftPlaybackService : Service() {
                             fetchCoverArtAsync(newCover)
                         }
                     }
-                    if (curPlaying && !wasPlaying) {
-                        if (isCallAudioMode()) {
-                            pausedByCallMode = true
-                            dispatchCommand("pause")
-                        } else {
-                            requestAudioFocusSafe()
-                        }
+                    // Не запрашиваем AudioFocus вручную (его уже держит WebView <audio>),
+                    // проверяем только активный звонок.
+                    if (curPlaying && !wasPlaying && isCallAudioMode()) {
+                        pausedByCallMode = true
+                        dispatchCommand("pause")
                     }
                     updateWakeLock(curPlaying)
                     updateMediaSessionState()
@@ -180,7 +151,6 @@ class RiftPlaybackService : Service() {
     override fun onDestroy() {
         unregisterNoisyReceiver()
         unregisterCallModeListener()
-        abandonAudioFocusSafe()
         releaseWakeLock()
         try {
             mediaSession.isActive = false
@@ -271,47 +241,7 @@ class RiftPlaybackService : Service() {
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun requestAudioFocusSafe() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(attrs)
-                    .setAcceptsDelayedFocusGain(true)
-                    .setOnAudioFocusChangeListener(audioFocusListener)
-                    .build()
-                focusRequest = req
-                audioManager.requestAudioFocus(req)
-            } else {
-                audioManager.requestAudioFocus(
-                    audioFocusListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-                )
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun abandonAudioFocusSafe() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-                focusRequest = null
-            } else {
-                audioManager.abandonAudioFocus(audioFocusListener)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
     private fun stopCleanly() {
-        abandonAudioFocusSafe()
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -350,13 +280,11 @@ class RiftPlaybackService : Service() {
         mediaSession = MediaSessionCompat(this, "RiftMediaSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
-                    pausedByFocusLoss = false
                     pausedByCallMode = false
                     dispatchCommand("play")
                 }
 
                 override fun onPause() {
-                    pausedByFocusLoss = false
                     pausedByCallMode = false
                     dispatchCommand("pause")
                 }
@@ -443,7 +371,7 @@ class RiftPlaybackService : Service() {
                 conn.connectTimeout = 5000
                 conn.readTimeout = 5000
                 conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2")
+                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.4")
                 if (conn.responseCode == 200) {
                     conn.inputStream.use { stream ->
                         val bmp = BitmapFactory.decodeStream(stream)
