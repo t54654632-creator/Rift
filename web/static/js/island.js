@@ -136,11 +136,19 @@ function applySnap(st){
     isDarkTheme = st.theme === 'dark';
     document.documentElement.classList.toggle('theme-dark', isDarkTheme);
     document.body.classList.toggle('theme-dark', isDarkTheme);
+    document.body.classList.toggle('preset-performance', st.preset === 'performance');
     document.getElementById('tit').textContent = st.title || 'Rift';
     document.getElementById('art').textContent = st.artist || 'Ожидание музыки...';
     const defCov = isDarkTheme ? DEF_COV_DARK : DEF_COV_OLED;
-    const c = st.cover || defCov;
+    let rawCov = String(st.cover || '').trim();
+    if (rawCov.startsWith('//')) rawCov = 'https:' + rawCov;
+    const c = rawCov
+        ? (/^https?:\/\/([^/]*\.)?(googleusercontent\.com|ggpht\.com|ytimg\.com|gstatic\.com|youtube\.com)(\/|$)/i.test(rawCov)
+            ? `/api/img_proxy?url=${encodeURIComponent(rawCov)}${st.id ? '&tid=' + encodeURIComponent(st.id) : ''}`
+            : rawCov)
+        : defCov;
     const covEl = document.getElementById('cov');
+    covEl.onerror = () => { if (covEl.src !== defCov) covEl.src = defCov; };
     if(covEl.dataset.src !== c){ covEl.src = c; covEl.dataset.src = c; }
     if(st.rgb) document.documentElement.style.setProperty('--dyn', st.rgb);
     isPlaying = Boolean(st.playing);

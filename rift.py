@@ -2757,31 +2757,152 @@ def api_stream(track_id: str):
     return Response(stream_with_context(generate()), status=status_code, headers=resp_headers)
 
 
+from collections import OrderedDict as _ImgOrderedDict
+
+_img_cache_lock = threading.Lock()
+_img_mem_cache: _ImgOrderedDict[str, tuple[bytes, str, float]] = _ImgOrderedDict()
+_IMG_CACHE_MAX_ITEMS = 240
+_IMG_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_img_cache_bytes = 0
+_YT_VID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _img_cache_get(key: str) -> tuple[bytes, str] | None:
+    now = time.time()
+    with _img_cache_lock:
+        entry = _img_mem_cache.get(key)
+        if not entry:
+            return None
+        data, ctype, exp = entry
+        if now > exp:
+            _img_mem_cache.pop(key, None)
+            return None
+        _img_mem_cache.move_to_end(key)
+        return data, ctype
+
+
+def _img_cache_set(key: str, data: bytes, ctype: str, ttl: float = 3600.0) -> None:
+    global _img_cache_bytes
+    if not data or len(data) > 2 * 1024 * 1024:
+        return
+    with _img_cache_lock:
+        old = _img_mem_cache.pop(key, None)
+        if old:
+            _img_cache_bytes = max(0, _img_cache_bytes - len(old[0]))
+        _img_mem_cache[key] = (data, ctype, time.time() + ttl)
+        _img_cache_bytes += len(data)
+        while len(_img_mem_cache) > _IMG_CACHE_MAX_ITEMS or _img_cache_bytes > _IMG_CACHE_MAX_BYTES:
+            _, evicted = _img_mem_cache.popitem(last=False)
+            _img_cache_bytes = max(0, _img_cache_bytes - len(evicted[0]))
+
+
+def _build_image_fallback_urls(url: str, tid: str = "") -> list[str]:
+    """Строит цепочку резервных URL для обложек YTM/Google (решает 403/404/429 и ресайз-ошибки в Германии/ЕС)."""
+    candidates: list[str] = []
+
+    def _push(u: str) -> None:
+        if u and u not in candidates:
+            candidates.append(u)
+
+    _push(url)
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+
+    # Google UserContent / ggpht (обложки альбомов, треков и аватары артистов YTM)
+    if host.endswith("googleusercontent.com") or host.endswith("ggpht.com"):
+        base_no_size = re.sub(r"=[a-zA-Z0-9_-]+$", "", url)
+        if base_no_size != url:
+            _push(base_no_size + "=s480")
+            _push(base_no_size + "=w400-h400-l90-rj")
+            _push(base_no_size + "=s0")
+        else:
+            _push(url + "=s480")
+
+        # Взаимозаменяемые хосты для аватаров артистов (yt3.ggpht.com <-> yt3.googleusercontent.com)
+        if host == "yt3.ggpht.com":
+            alt = url.replace("yt3.ggpht.com", "yt3.googleusercontent.com", 1)
+            _push(alt)
+            _push(re.sub(r"=[a-zA-Z0-9_-]+$", "", alt) + "=s480")
+        elif host == "yt3.googleusercontent.com":
+            alt = url.replace("yt3.googleusercontent.com", "yt3.ggpht.com", 1)
+            _push(alt)
+            _push(re.sub(r"=[a-zA-Z0-9_-]+$", "", alt) + "=s480")
+
+    # YouTube video thumbnail fallback (если lh3.googleusercontent.com заблокирован или отдал 404/429)
+    vid = ""
+    if tid and _YT_VID_RE.match(tid):
+        vid = tid
+    else:
+        m_vi = re.search(r"/vi/([A-Za-z0-9_-]{11})/", parsed.path)
+        if m_vi:
+            vid = m_vi.group(1)
+
+    if vid:
+        _push(f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+        _push(f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg")
+        _push(f"https://img.youtube.com/vi/{vid}/hqdefault.jpg")
+
+    return candidates
+
+
 @app.route("/api/img_proxy")
 def api_img_proxy():
     url = request.args.get("url", "").strip()
+    tid = request.args.get("tid", "").strip()
+    if url.startswith("//"):
+        url = "https:" + url
     if not url:
-        return Response(status=400)
+        if tid and _YT_VID_RE.match(tid):
+            url = f"https://i.ytimg.com/vi/{tid}/hqdefault.jpg"
+        else:
+            return Response(status=400)
+
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower()
     allowed = any(host == s or host.endswith("." + s) for s in ALLOWED_IMAGE_HOST_SUFFIXES)
     if parsed.scheme not in ("http", "https") or not allowed:
         return Response(status=403)
-    try:
-        r = HTTP_SESSION.get(url, timeout=8)
-        if r.status_code != 200:
-            return Response(status=502)
+
+    cache_key = f"{url}|{tid}"
+    cached = _img_cache_get(cache_key)
+    if cached is not None:
         return Response(
-            r.content,
+            cached[0],
             status=200,
             headers={
-                "Content-Type": r.headers.get("Content-Type", "image/jpeg"),
+                "Content-Type": cached[1],
                 "Cache-Control": "public, max-age=86400",
                 "Access-Control-Allow-Origin": "*",
             },
         )
-    except Exception:
-        return Response(status=502)
+
+    img_headers = {
+        "User-Agent": HTTP_SESSION.headers.get("User-Agent", "Mozilla/5.0"),
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "",
+        "Cookie": "SOCS=CAI",
+    }
+
+    for cand_url in _build_image_fallback_urls(url, tid):
+        try:
+            r = HTTP_SESSION.get(cand_url, headers=img_headers, timeout=(4, 8), allow_redirects=True)
+            ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 200:
+                _img_cache_set(cache_key, r.content, ctype)
+                return Response(
+                    r.content,
+                    status=200,
+                    headers={
+                        "Content-Type": ctype,
+                        "Cache-Control": "public, max-age=86400",
+                        "Access-Control-Allow-Origin": "*",
+                    },
+                )
+        except Exception:
+            continue
+
+    return Response(status=502)
 
 
 # ==============================================================================

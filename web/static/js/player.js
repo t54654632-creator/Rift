@@ -1,6 +1,38 @@
 const DEFAULT_COVER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Crect width='120' height='120' fill='%23181822'/%3E%3Ccircle cx='60' cy='60' r='34' fill='none' stroke='%231ed760' stroke-width='3' opacity='0.5'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='%239498ad' font-size='34'%3E%E2%99%AB%3C/text%3E%3C/svg%3E";
 const WAVE_BARS = 64;
 
+function coverImgSrc(url, trackId = '') {
+    let u = String(url || '').trim();
+    const tid = String(trackId || '').trim();
+    if (u.startsWith('//')) u = 'https:' + u;
+    if (!u) {
+        if (/^[A-Za-z0-9_-]{11}$/.test(tid)) {
+            return `/api/img_proxy?tid=${encodeURIComponent(tid)}`;
+        }
+        return DEFAULT_COVER;
+    }
+    if (u.startsWith('data:') || u.startsWith('/api/img_proxy')) return u;
+    if (/^https?:\/\/([^/]*\.)?(googleusercontent\.com|ggpht\.com|ytimg\.com|gstatic\.com|youtube\.com)(\/|$)/i.test(u)) {
+        return `/api/img_proxy?url=${encodeURIComponent(u)}${tid ? '&tid=' + encodeURIComponent(tid) : ''}`;
+    }
+    return u;
+}
+
+window.riftImgErr = function (img) {
+    if (!img || img.dataset.riftFb === '2') return;
+    const raw = img.dataset.rawSrc || img.getAttribute('src') || '';
+    const tid = img.dataset.tid || '';
+    if (img.dataset.riftFb !== '1' && raw && !raw.startsWith('data:') && !raw.includes('/api/img_proxy')) {
+        img.dataset.riftFb = '1';
+        const norm = raw.startsWith('//') ? 'https:' + raw : raw;
+        img.src = `/api/img_proxy?url=${encodeURIComponent(norm)}${tid ? '&tid=' + encodeURIComponent(tid) : ''}`;
+        return;
+    }
+    img.dataset.riftFb = '2';
+    img.src = DEFAULT_COVER;
+};
+
+
 const state = {
     view: 'home',
     ymEnabled: false,
@@ -93,9 +125,10 @@ const preloadAudio = document.getElementById('preload-audio');
 const volSlider = document.getElementById('vol-slider');
 audio.volume = 0.9;
 
-document.getElementById('np-cover').src = DEFAULT_COVER;
-document.getElementById('fs-cover').src = DEFAULT_COVER;
-document.getElementById('stage-cover').src = DEFAULT_COVER;
+['np-cover', 'fs-cover', 'stage-cover'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.src = DEFAULT_COVER; el.onerror = function () { window.riftImgErr(this); }; }
+});
 
 try {
     const savedPlayed = JSON.parse(localStorage.getItem('rift_played_ids') || '[]');
@@ -248,7 +281,7 @@ function extractDominantColor(coverUrl) {
             }
         } catch (e) {}
     };
-    img.src = `/api/img_proxy?url=${encodeURIComponent(coverUrl)}`;
+    img.src = coverUrl.startsWith("/api/img_proxy") ? coverUrl : `/api/img_proxy?url=${encodeURIComponent(coverUrl.startsWith("//") ? "https:" + coverUrl : coverUrl)}`;
 }
 
 function hashSeed(str) {
@@ -516,10 +549,16 @@ async function playIndex(idx, isRetry = false) {
         state.shuffleBag = state.shuffleBag.filter(i => i !== idx && !state.playedIds.has(state.queue[i]?.id));
     }
 
-    const cover = track.cover || DEFAULT_COVER;
-    document.getElementById('np-cover').src = cover;
-    document.getElementById('fs-cover').src = cover;
-    document.getElementById('stage-cover').src = cover;
+    const cover = coverImgSrc(track.cover, track.id);
+    ['np-cover', 'fs-cover', 'stage-cover'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.dataset.riftFb = '';
+            el.dataset.rawSrc = track.cover || '';
+            el.dataset.tid = track.id || '';
+            el.src = cover;
+        }
+    });
     if (!isRetry) animateCoverSwap();
     document.getElementById('np-title').textContent = track.title;
     document.getElementById('np-artist').textContent = track.artist;
@@ -1458,7 +1497,7 @@ async function openYmPlaylistsView() {
             ${pls.length ? `<div class="cards-grid">${pls.map(p => `
                 <div class="media-card" onclick="openYmPlaylistDetail('${esc(p.kind)}', '${esc(p.title)}', true)">
                     <div class="media-card-img-wrap">
-                        <img class="media-card-img" src="${esc(p.cover || DEFAULT_COVER)}" loading="lazy" alt="">
+                        <img class="media-card-img" src="${esc(coverImgSrc(p.cover))}" onerror="riftImgErr(this)" loading="lazy" alt="">
                     </div>
                     <div class="media-card-title">${esc(p.title)}</div>
                     <div class="media-card-sub">${p.track_count} треков · ЯМ</div>
@@ -1487,10 +1526,10 @@ async function openYmPlaylistDetail(kind, title, reset = true) {
         if (data.error) throw new Error(data.error);
         state.ymPlTracks = reset ? (data.tracks || []) : state.ymPlTracks.concat(data.tracks || []);
         state.ymPlHasMore = Boolean(data.has_more);
-        const cover = state.ymPlTracks.find(t => t.cover)?.cover || DEFAULT_COVER;
+        const cover = coverImgSrc(state.ymPlTracks.find(t => t.cover)?.cover);
         main.innerHTML = `
             <div class="detail-hero">
-                <img class="detail-cover" src="${esc(cover)}" alt="">
+                <img class="detail-cover" src="${esc(cover)}" onerror="riftImgErr(this)" alt="">
                 <div class="detail-meta">
                     <div class="detail-type ym">Плейлист Яндекс Музыки</div>
                     <h1 class="detail-title">${esc(data.title || title)}</h1>
@@ -1556,10 +1595,10 @@ async function openYmExtPlaylist(uid, kind, title) {
         const res = await fetch(`/api/ym/playlist_ext/${encodeURIComponent(uid)}/${encodeURIComponent(kind)}`);
         const data = await res.json();
         if (data.error) throw new Error(data.error);
-        const cov = data.cover || (data.tracks || []).find(t => t.cover)?.cover || DEFAULT_COVER;
+        const cov = coverImgSrc(data.cover || (data.tracks || []).find(t => t.cover)?.cover);
         main.innerHTML = `
             <div class="detail-hero">
-                <img class="detail-cover" src="${esc(cov)}" alt="">
+                <img class="detail-cover" src="${esc(cov)}" onerror="riftImgErr(this)" alt="">
                 <div class="detail-meta">
                     <div class="detail-type ym">Подборка Яндекс Музыки · 320 кбит/с</div>
                     <h1 class="detail-title">${esc(data.title || title)}</h1>
@@ -1601,7 +1640,7 @@ async function loadYmLandingHome() {
                 ${ld.playlists.slice(0, 6).map(p => `
                     <div class="media-card" onclick="openYmExtPlaylist('${esc(p.uid)}', '${esc(p.kind)}', '${esc(p.title)}')">
                         <div class="media-card-img-wrap">
-                            <img class="media-card-img" src="${esc(p.cover || DEFAULT_COVER)}" loading="lazy" alt="">
+                            <img class="media-card-img" src="${esc(coverImgSrc(p.cover))}" onerror="riftImgErr(this)" loading="lazy" alt="">
                             <button class="card-play-fab" style="background:var(--ym-accent);color:#09090d;"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
                         </div>
                         <div class="media-card-title">${esc(p.title)}</div>
@@ -1681,7 +1720,7 @@ function renderSidebarPlaylists() {
     `;
     for (const pl of state.library.playlists || []) {
         const thumb = pl.cover
-            ? `<img class="pl-thumb" src="${esc(pl.cover)}" alt="">`
+            ? `<img class="pl-thumb" src="${esc(coverImgSrc(pl.cover))}" onerror="riftImgErr(this)" alt="">`
             : `<div class="pl-thumb"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>`;
         html += `
             <button class="pl-nav-item ${state.view === 'playlist' && state.activePlaylistId === pl.id ? 'active' : ''}" onclick="openPlaylistView(${pl.id})">
@@ -2073,7 +2112,7 @@ function renderTrackListHtml(tracks, opts = {}) {
             <div class="track-row ${active ? 'active' : ''} src-${bm.cls}" data-tid="${esc(t.id)}" onclick="playFromList('${listKey}', ${i})">
                 <div class="tr-idx tabular">${i + 1}</div>
                 <div class="tr-cover-wrap">
-                    <img class="tr-cover" src="${esc(t.cover || DEFAULT_COVER)}" loading="lazy" alt="">
+                    <img class="tr-cover" src="${esc(coverImgSrc(t.cover, t.id))}" data-tid="${esc(t.id)}" onerror="riftImgErr(this)" loading="lazy" alt="">
                     <div class="eq-mini"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div>
                 </div>
                 <div class="tr-info">
@@ -2132,7 +2171,7 @@ async function renderHomeView() {
                     <div class="media-card" onclick="playFromList('history_home', ${idx})">
                         <div class="media-card-img-wrap">
                             <span class="card-src-pill ${badgeMeta(t.source).cls}">${badgeMeta(t.source).text}</span>
-                            <img class="media-card-img" src="${esc(t.cover || DEFAULT_COVER)}" loading="lazy" alt="">
+                            <img class="media-card-img" src="${esc(coverImgSrc(t.cover, t.id))}" data-tid="${esc(t.id)}" onerror="riftImgErr(this)" loading="lazy" alt="">
                             <button class="card-play-fab" onclick="event.stopPropagation(); playFromList('history_home', ${idx})"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
                         </div>
                         <div class="media-card-title">${esc(t.title)}</div>
@@ -2226,7 +2265,7 @@ async function renderHomeView() {
             <div class="cards-grid">
                 ${d.artists.map(a => `
                     <div class="media-card" onclick="openArtistView('${esc(a.id)}', '${esc(a.name)}')">
-                        <div class="media-card-img-wrap round"><img class="media-card-img" src="${esc(a.cover || DEFAULT_COVER)}" loading="lazy" alt=""></div>
+                        <div class="media-card-img-wrap round"><img class="media-card-img" src="${esc(coverImgSrc(a.cover))}" onerror="riftImgErr(this)" loading="lazy" alt=""></div>
                         <div class="media-card-title">${esc(a.name)}</div>
                         <div class="media-card-sub">${esc(a.subscribers || 'Исполнитель')}</div>
                     </div>
@@ -2240,7 +2279,7 @@ async function renderHomeView() {
             <div class="cards-grid">
                 ${d.albums.map(al => `
                     <div class="media-card" onclick="openAlbumView('${esc(al.id)}')">
-                        <div class="media-card-img-wrap"><img class="media-card-img" src="${esc(al.cover || DEFAULT_COVER)}" loading="lazy" alt=""></div>
+                        <div class="media-card-img-wrap"><img class="media-card-img" src="${esc(coverImgSrc(al.cover))}" onerror="riftImgErr(this)" loading="lazy" alt=""></div>
                         <div class="media-card-title">${esc(al.title)}</div>
                         <div class="media-card-sub">${esc(al.artist)}${al.year ? ' · ' + esc(al.year) : ''}</div>
                     </div>
@@ -2318,7 +2357,7 @@ async function loadTasteMixSection(refresh = false) {
                 <div class="media-card" onclick="playTasteMixTrack(${idx})">
                     <div class="media-card-img-wrap">
                         <span class="card-src-pill ${badgeMeta(t.source).cls}">${badgeMeta(t.source).text}</span>
-                        <img class="media-card-img" src="${esc(t.cover || DEFAULT_COVER)}" loading="lazy" alt="">
+                        <img class="media-card-img" src="${esc(coverImgSrc(t.cover, t.id))}" data-tid="${esc(t.id)}" onerror="riftImgErr(this)" loading="lazy" alt="">
                         <button class="card-play-fab" onclick="event.stopPropagation(); playTasteMixTrack(${idx})"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
                     </div>
                     <div class="media-card-title">${esc(t.title)}</div>
@@ -2433,7 +2472,7 @@ function renderArtistCardsHtml(list) {
             <div class="media-card" onclick="openArtistView('${esc(a.id)}', '${esc(a.name)}')">
                 <div class="media-card-img-wrap round">
                     <span class="card-src-pill ${bm.cls}">${bm.text}</span>
-                    <img class="media-card-img" src="${esc(a.cover || DEFAULT_COVER)}" loading="lazy" alt="">
+                    <img class="media-card-img" src="${esc(coverImgSrc(a.cover))}" onerror="riftImgErr(this)" loading="lazy" alt="">
                 </div>
                 <div class="media-card-title">${esc(a.name)}</div>
                 <div class="media-card-sub">${esc(a.subscribers || fallbackSub)}</div>
@@ -2449,7 +2488,7 @@ function renderAlbumCardsHtml(list) {
             <div class="media-card" onclick="openAlbumView('${esc(al.id)}')">
                 <div class="media-card-img-wrap">
                     <span class="card-src-pill ${isYm ? 'ym' : 'ytm'}">${isYm ? 'ЯМ' : 'YTM'}</span>
-                    <img class="media-card-img" src="${esc(al.cover || DEFAULT_COVER)}" loading="lazy" alt="">
+                    <img class="media-card-img" src="${esc(coverImgSrc(al.cover))}" onerror="riftImgErr(this)" loading="lazy" alt="">
                 </div>
                 <div class="media-card-title">${esc(al.title)}</div>
                 <div class="media-card-sub">${esc(al.artist)}${al.year ? ' · ' + esc(al.year) : ''}</div>
@@ -2528,7 +2567,7 @@ function renderArtistPageHtml(data) {
     const secSuffix = isYm ? ' (ЯМ 320k)' : (isSc ? ' (SoundCloud)' : '');
     return `
         <div class="detail-hero">
-            <img class="detail-cover round" src="${esc(data.cover || DEFAULT_COVER)}" alt="">
+            <img class="detail-cover round" src="${esc(coverImgSrc(data.cover))}" onerror="riftImgErr(this)" alt="">
             <div class="detail-meta">
                 <div class="detail-type ${isYm ? 'ym' : (isSc ? 'sc' : '')}">Исполнитель · ${typeLabel}</div>
                 <h1 class="detail-title">${esc(data.name)}</h1>
@@ -2595,7 +2634,7 @@ async function openAlbumView(albumId) {
         const isYm = data.source === 'ym' || String(data.id || '').startsWith('ym_');
         main.innerHTML = `
             <div class="detail-hero">
-                <img class="detail-cover" src="${esc(data.cover || DEFAULT_COVER)}" alt="">
+                <img class="detail-cover" src="${esc(coverImgSrc(data.cover))}" onerror="riftImgErr(this)" alt="">
                 <div class="detail-meta">
                     <div class="detail-type ${isYm ? 'ym' : ''}">Альбом · ${isYm ? 'Яндекс Музыка · 320 кбит/с' : 'YouTube Music'}</div>
                     <h1 class="detail-title">${esc(data.title)}</h1>
@@ -2652,7 +2691,7 @@ function renderLibraryView() {
             </div>
             ${pls.map(p => `
                 <div class="media-card" onclick="openPlaylistView(${p.id})">
-                    <div class="media-card-img-wrap"><img class="media-card-img" src="${esc(p.cover || DEFAULT_COVER)}" loading="lazy" alt=""></div>
+                    <div class="media-card-img-wrap"><img class="media-card-img" src="${esc(coverImgSrc(p.cover))}" onerror="riftImgErr(this)" loading="lazy" alt=""></div>
                     <div class="media-card-title">${esc(p.name)}</div>
                     <div class="media-card-sub">${p.track_count} треков</div>
                 </div>
@@ -2694,7 +2733,7 @@ async function openPlaylistView(playlistId) {
         if (pl.error) throw new Error(pl.error);
         main.innerHTML = `
             <div class="detail-hero">
-                <img class="detail-cover" src="${esc(pl.cover || DEFAULT_COVER)}" alt="">
+                <img class="detail-cover" src="${esc(coverImgSrc(pl.cover))}" onerror="riftImgErr(this)" alt="">
                 <div class="detail-meta">
                     <div class="detail-type">Плейлист</div>
                     <h1 class="detail-title">${esc(pl.name)}</h1>
@@ -2742,7 +2781,7 @@ function renderQueueDrawer() {
         </div>
         ${state.queue.map((t, i) => `
             <div class="queue-item ${i === state.currentIndex ? 'current' : ''}" onclick="playIndex(${i})">
-                <img src="${esc(t.cover || DEFAULT_COVER)}" alt="">
+                <img src="${esc(coverImgSrc(t.cover, t.id))}" data-tid="${esc(t.id)}" onerror="riftImgErr(this)" alt="">
                 <div class="queue-meta">
                     <div class="queue-title">${esc(t.title)}</div>
                     <div class="queue-artist">${esc(t.artist)}</div>
