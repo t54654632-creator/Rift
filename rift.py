@@ -6,6 +6,7 @@ Rift v8.0 — Модульный музыкальный портал (ЯМ 320k 
 
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import json
@@ -40,6 +41,7 @@ from config import (
     HTTP_SESSION,
     STREAM_CACHE_TTL,
     WEB_STATIC_DIR,
+    CUSTOM_MEDIA_DIR,
     CUSTOM_THEME_FILE,
     IS_ANDROID,
     UI_SETTINGS_FILE,
@@ -2964,6 +2966,16 @@ def api_library():
             off_rows = conn.execute("SELECT track_id, file_name FROM offline_downloads").fetchall()
         except Exception:
             off_rows = []
+        try:
+            alb_rows = conn.execute(
+                "SELECT id, source, title, artist, year, cover, track_count, added_at FROM liked_albums ORDER BY added_at DESC"
+            ).fetchall()
+        except Exception:
+            alb_rows = []
+        try:
+            cov_rows = conn.execute("SELECT entity_type, entity_id, cover_url FROM custom_covers").fetchall()
+        except Exception:
+            cov_rows = []
 
     pl_track_map: dict[int, list[str]] = {}
     for ptr in pt_rows:
@@ -2986,6 +2998,19 @@ def api_library():
             ],
             "history": [row_to_track(r) for r in hist_rows],
             "offline_ids": [r["track_id"] for r in off_rows if r["file_name"] and os.path.exists(os.path.join(OFFLINE_DIR, r["file_name"]))],
+            "liked_albums": [
+                {
+                    "id": str(r["id"]),
+                    "source": str(r["source"] or "ytm"),
+                    "title": str(r["title"] or "Альбом"),
+                    "artist": str(r["artist"] or ""),
+                    "year": str(r["year"] or ""),
+                    "cover": str(r["cover"] or ""),
+                    "track_count": int(r["track_count"] or 0),
+                }
+                for r in alb_rows
+            ],
+            "custom_covers": {f"{r['entity_type']}:{r['entity_id']}": str(r["cover_url"]) for r in cov_rows if r["cover_url"]},
         }
     )
 
@@ -3236,6 +3261,7 @@ def api_library_export():
         "version": 1,
         "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "likes": likes,
+        "liked_albums": _get_liked_albums_list(),
         "playlists": playlists,
         "history": history,
     }
@@ -3355,6 +3381,24 @@ def api_library_import():
                 )
                 imported_likes += 1
 
+        for idx, al in enumerate(payload.get("liked_albums") or []):
+            if isinstance(al, dict) and al.get("id"):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO liked_albums (id, source, title, artist, year, cover, track_count, added_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(al["id"]),
+                        str(al.get("source") or ("ym" if str(al["id"]).startswith("ym_") else "ytm")),
+                        str(al.get("title") or "Альбом")[:140],
+                        str(al.get("artist") or "")[:140],
+                        str(al.get("year") or "")[:16],
+                        str(al.get("cover") or ""),
+                        int(al.get("track_count") or 0),
+                        now - idx,
+                    ),
+                )
         for pl in payload.get("playlists") or []:
             if not isinstance(pl, dict) or not pl.get("name"):
                 continue
@@ -3381,6 +3425,25 @@ def api_library_import():
                 conn.execute(
                     "INSERT INTO history (track_id, played_at) VALUES (?, ?)",
                     (str(t["id"]), now - idx),
+                )
+
+        for idx, al in enumerate(payload.get("liked_albums") or []):
+            if isinstance(al, dict) and al.get("id"):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO liked_albums (id, source, title, artist, year, cover, track_count, added_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(al["id"]),
+                        str(al.get("source") or ("ym" if str(al["id"]).startswith("ym_") else "ytm")),
+                        str(al.get("title") or "Альбом")[:140],
+                        str(al.get("artist") or "")[:140],
+                        str(al.get("year") or "")[:16],
+                        str(al.get("cover") or ""),
+                        int(al.get("track_count") or 0),
+                        now - idx,
+                    ),
                 )
 
     return jsonify(
@@ -3942,7 +4005,7 @@ def api_wifi_library():
                 ).fetchall()
             ]
             playlists.append({"name": p["name"], "description": p["description"] or "", "tracks": pt})
-    return jsonify({"app": "Rift", "version": 1, "likes": likes, "playlists": playlists, "history": []})
+    return jsonify({"app": "Rift", "version": 1, "likes": likes, "liked_albums": _get_liked_albums_list() if want_likes else [], "playlists": playlists, "history": []})
 
 
 @app.route("/api/wifi/pair/connect", methods=["POST"])
@@ -4611,6 +4674,291 @@ def api_offline_file_download(track_id: str):
     return resp
 
 
+
+# ==============================================================================
+# LIKED ALBUMS & CUSTOM COVERS / WALLPAPER MEDIA (v8.2.7)
+# ==============================================================================
+
+_CUSTOM_COVER_TYPES = {"track", "playlist", "artist", "album", "wallpaper"}
+_ALLOWED_IMG_EXTS = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+def _init_custom_media_and_albums_db() -> None:
+    try:
+        os.makedirs(CUSTOM_MEDIA_DIR, exist_ok=True)
+    except OSError as exc:
+        log.warning("Не удалось создать папку custom_media: %s", exc)
+    with get_db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS liked_albums (
+                id TEXT PRIMARY KEY,
+                source TEXT DEFAULT 'ytm',
+                title TEXT NOT NULL,
+                artist TEXT DEFAULT '',
+                year TEXT DEFAULT '',
+                cover TEXT DEFAULT '',
+                track_count INTEGER DEFAULT 0,
+                added_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS custom_covers (
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                cover_url TEXT NOT NULL,
+                file_name TEXT DEFAULT '',
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (entity_type, entity_id)
+            )
+            """
+        )
+
+
+def _get_liked_albums_list() -> list[dict]:
+    try:
+        with get_db() as conn:
+            rows = conn.execute(
+                "SELECT id, source, title, artist, year, cover, track_count FROM liked_albums ORDER BY added_at DESC"
+            ).fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "source": str(r["source"] or "ytm"),
+                "title": str(r["title"] or "Альбом"),
+                "artist": str(r["artist"] or ""),
+                "year": str(r["year"] or ""),
+                "cover": str(r["cover"] or ""),
+                "track_count": int(r["track_count"] or 0),
+            }
+            for r in rows
+        ]
+    except Exception:
+        return []
+
+
+def _detect_image_ext(raw: bytes, orig_name: str = "") -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp"
+    ext = os.path.splitext(orig_name or "")[1].lower()
+    if ext in _ALLOWED_IMG_EXTS:
+        return ext
+    return ""
+
+
+@app.route("/api/albums/like/toggle", methods=["POST"])
+def api_toggle_like_album():
+    data = request.get_json(silent=True) or {}
+    alb = data.get("album") or data
+    aid = str(alb.get("id") or "").strip()
+    if not aid:
+        return jsonify({"ok": False, "error": "Не указан id альбома"}), 400
+
+    with get_db() as conn:
+        existing = conn.execute("SELECT 1 FROM liked_albums WHERE id = ?", (aid,)).fetchone()
+        if existing:
+            conn.execute("DELETE FROM liked_albums WHERE id = ?", (aid,))
+            liked = False
+        else:
+            src_val = str(alb.get("source") or ("ym" if aid.startswith("ym_") else "ytm"))
+            conn.execute(
+                """
+                INSERT INTO liked_albums (id, source, title, artist, year, cover, track_count, added_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    aid,
+                    src_val,
+                    str(alb.get("title") or "Альбом")[:140],
+                    str(alb.get("artist") or "")[:140],
+                    str(alb.get("year") or "")[:16],
+                    str(alb.get("cover") or ""),
+                    int(alb.get("track_count") or 0),
+                    time.time(),
+                ),
+            )
+            liked = True
+    return jsonify({"ok": True, "liked": liked, "album_id": aid})
+
+
+@app.route("/api/covers/custom", methods=["GET", "POST", "DELETE"])
+def api_custom_covers():
+    if request.method == "GET":
+        with get_db() as conn:
+            rows = conn.execute("SELECT entity_type, entity_id, cover_url FROM custom_covers").fetchall()
+        return jsonify({
+            "ok": True,
+            "covers": {f"{r['entity_type']}:{r['entity_id']}": str(r["cover_url"]) for r in rows if r["cover_url"]},
+        })
+
+    data = request.get_json(silent=True) or {}
+    etype = str(data.get("entity_type") or "").strip().lower()
+    eid = str(data.get("entity_id") or "").strip()
+    if etype not in _CUSTOM_COVER_TYPES or not eid:
+        return jsonify({"ok": False, "error": "Неверный тип или ID объекта"}), 400
+
+    if request.method == "DELETE":
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT file_name FROM custom_covers WHERE entity_type = ? AND entity_id = ?",
+                (etype, eid),
+            ).fetchone()
+            conn.execute(
+                "DELETE FROM custom_covers WHERE entity_type = ? AND entity_id = ?",
+                (etype, eid),
+            )
+            still_used = False
+            if row and row["file_name"]:
+                still_used = bool(
+                    conn.execute(
+                        "SELECT 1 FROM custom_covers WHERE file_name = ? LIMIT 1",
+                        (row["file_name"],),
+                    ).fetchone()
+                )
+        if row and row["file_name"] and not still_used:
+            fp = os.path.join(CUSTOM_MEDIA_DIR, os.path.basename(row["file_name"]))
+            try:
+                if os.path.isfile(fp):
+                    os.remove(fp)
+            except OSError:
+                pass
+        return jsonify({"ok": True, "deleted": True, "key": f"{etype}:{eid}"})
+
+    cover_url = str(data.get("cover_url") or "").strip()
+    if cover_url.startswith("//"):
+        cover_url = "https:" + cover_url
+    if not cover_url or not (
+        cover_url.startswith(("http://", "https://", "/api/custom_media/", "/api/offline/cover/", "data:image/"))
+    ):
+        return jsonify({"ok": False, "error": "Укажи корректную ссылку на картинку или загрузи файл"}), 400
+
+    file_name = ""
+    if cover_url.startswith("/api/custom_media/"):
+        file_name = os.path.basename(cover_url.split("?", 1)[0])
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO custom_covers (entity_type, entity_id, cover_url, file_name, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                cover_url = excluded.cover_url,
+                file_name = excluded.file_name,
+                updated_at = excluded.updated_at
+            """,
+            (etype, eid, cover_url, file_name, time.time()),
+        )
+    return jsonify({"ok": True, "key": f"{etype}:{eid}", "cover_url": cover_url})
+
+
+@app.route("/api/covers/upload", methods=["POST"])
+def api_custom_cover_upload():
+    os.makedirs(CUSTOM_MEDIA_DIR, exist_ok=True)
+    raw = b""
+    orig_name = ""
+    etype = ""
+    eid = ""
+
+    if "file" in request.files:
+        fobj = request.files["file"]
+        orig_name = str(fobj.filename or "")
+        raw = fobj.read(10 * 1024 * 1024 + 1)
+        etype = str(request.form.get("entity_type") or "").strip().lower()
+        eid = str(request.form.get("entity_id") or "").strip()
+    else:
+        data = request.get_json(silent=True) or {}
+        b64_str = str(data.get("image_data") or "").strip()
+        orig_name = str(data.get("filename") or "")
+        etype = str(data.get("entity_type") or "").strip().lower()
+        eid = str(data.get("entity_id") or "").strip()
+        if b64_str.startswith("data:image/") and "," in b64_str:
+            b64_payload = b64_str.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(b64_payload)
+            except Exception:
+                return jsonify({"ok": False, "error": "Повреждённые данные изображения"}), 400
+
+    if not raw:
+        return jsonify({"ok": False, "error": "Файл изображения не передан"}), 400
+    if len(raw) > 10 * 1024 * 1024:
+        return jsonify({"ok": False, "error": "Картинка слишком большая (максимум 10 МБ)"}), 413
+
+    ext = _detect_image_ext(raw, orig_name)
+    if not ext:
+        return jsonify({"ok": False, "error": "Поддерживаются JPG, PNG, WebP и GIF"}), 400
+
+    digest = hashlib.sha1(raw).hexdigest()[:18]
+    fname = f"img_{digest}{ext}"
+    fpath = os.path.join(CUSTOM_MEDIA_DIR, fname)
+    tmp_path = fpath + ".part"
+    with open(tmp_path, "wb") as out_f:
+        out_f.write(raw)
+    os.replace(tmp_path, fpath)
+
+    public_url = f"/api/custom_media/{fname}"
+
+    if etype == "wallpaper":
+        cur = _load_custom_theme()
+        cur["bg_image"] = public_url
+        cur["enabled"] = True
+        try:
+            atomic_write_json(CUSTOM_THEME_FILE, cur)
+        except Exception as exc:
+            log.warning("Не удалось сохранить wallpaper в custom_theme.json: %s", exc)
+    elif etype in _CUSTOM_COVER_TYPES and eid:
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO custom_covers (entity_type, entity_id, cover_url, file_name, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                    cover_url = excluded.cover_url,
+                    file_name = excluded.file_name,
+                    updated_at = excluded.updated_at
+                """,
+                (etype, eid, public_url, fname, time.time()),
+            )
+
+    return jsonify({"ok": True, "url": public_url, "file_name": fname})
+
+
+@app.route("/api/custom_media/<path:filename>")
+def api_custom_media_file(filename: str):
+    safe = os.path.basename(filename)
+    if not safe or safe != filename:
+        return Response(status=400)
+    fpath = os.path.join(CUSTOM_MEDIA_DIR, safe)
+    if not os.path.isfile(fpath):
+        return Response(status=404)
+    ext = os.path.splitext(safe)[1].lower()
+    ctype = _ALLOWED_IMG_EXTS.get(ext, "image/jpeg")
+    with open(fpath, "rb") as f:
+        data = f.read()
+    return Response(
+        data,
+        status=200,
+        headers={
+            "Content-Type": ctype,
+            "Cache-Control": "public, max-age=604800",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
 # WEB UI ROUTES (SEPARATE TEMPLATES & STATIC ASSETS)
 # ==============================================================================
 
@@ -4637,6 +4985,7 @@ def index():
 
 init_db()
 _init_offline_db()
+_init_custom_media_and_albums_db()
 _boot_ui = _load_ui_settings()
 _player_live_state["theme"] = _boot_ui["theme"]
 _player_live_state["preset"] = _boot_ui["preset"]

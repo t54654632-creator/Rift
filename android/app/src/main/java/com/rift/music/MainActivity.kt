@@ -97,7 +97,7 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_NO_CACHE
-                userAgentString = "$userAgentString RiftAndroid/8.2.6"
+                userAgentString = "$userAgentString RiftAndroid/8.2.7"
             }
             addJavascriptInterface(RiftAndroidBridge(), "RiftAndroid")
             webViewClient = object : WebViewClient() {
@@ -130,8 +130,14 @@ class MainActivity : AppCompatActivity() {
                 ): Boolean {
                     this@MainActivity.filePathCallback?.onReceiveValue(null)
                     this@MainActivity.filePathCallback = filePathCallback
+                    val accepts = fileChooserParams?.acceptTypes?.joinToString(",")?.lowercase() ?: ""
+                    val mime = when {
+                        accepts.contains("image") -> "image/*"
+                        accepts.contains("json") -> "application/json"
+                        else -> "*/*"
+                    }
                     return try {
-                        fileChooserLauncher.launch("application/json")
+                        fileChooserLauncher.launch(mime)
                         true
                     } catch (_: Exception) {
                         this@MainActivity.filePathCallback = null

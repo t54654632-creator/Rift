@@ -122,7 +122,7 @@ class RiftPlaybackService : Service() {
                     if (newCover != curCoverUrl) {
                         curCoverUrl = newCover
                         curArtwork = null
-                        if (newCover.startsWith("http://") || newCover.startsWith("https://") || newCover.startsWith("//")) {
+                        if (newCover.startsWith("http://") || newCover.startsWith("https://") || newCover.startsWith("//") || newCover.startsWith("/")) {
                             fetchCoverArtAsync(newCover)
                         }
                     }
@@ -368,7 +368,11 @@ class RiftPlaybackService : Service() {
         artExecutor.execute {
             try {
                 val port = serverPort.get()
-                val normalized = if (urlStr.startsWith("//")) "https:$urlStr" else urlStr
+                val normalized = when {
+                    urlStr.startsWith("/") && port > 0 -> "http://127.0.0.1:$port$urlStr"
+                    urlStr.startsWith("//") -> "https:$urlStr"
+                    else -> urlStr
+                }
                 val targetUrl = if (port > 0 && (normalized.contains("googleusercontent.com") || normalized.contains("ggpht.com") || normalized.contains("ytimg.com"))) {
                     "http://127.0.0.1:$port/api/img_proxy?url=" + java.net.URLEncoder.encode(normalized, "UTF-8")
                 } else {
@@ -378,7 +382,7 @@ class RiftPlaybackService : Service() {
                 conn.connectTimeout = 5000
                 conn.readTimeout = 6000
                 conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.6")
+                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.7")
                 if (conn.responseCode == 200) {
                     conn.inputStream.use { stream ->
                         val bmp = BitmapFactory.decodeStream(stream)

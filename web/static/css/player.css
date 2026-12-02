@@ -3239,3 +3239,145 @@ body.theme-dark .tr-dl-btn.downloaded {
         height: 26px;
     }
 }
+
+
+/* ==============================================================================
+   RIFT v8.2.7 — REPEAT 3-STATE ICONS, PERSISTENT WALLPAPER, CUSTOM COVERS, LIKED ALBUMS
+   ============================================================================== */
+.ctrl-btn.repeat-off {
+    color: var(--text-muted);
+    opacity: 0.72;
+}
+.ctrl-btn.repeat-off:hover {
+    opacity: 1;
+    color: var(--text);
+}
+.ctrl-btn.repeat-all {
+    color: var(--accent) !important;
+    background: rgba(30, 215, 96, 0.14);
+    box-shadow: 0 0 12px rgba(30, 215, 96, 0.22);
+    opacity: 1;
+}
+.ctrl-btn.repeat-one {
+    color: #00f5d4 !important;
+    background: rgba(0, 245, 212, 0.18);
+    box-shadow: 0 0 14px rgba(0, 245, 212, 0.3);
+    opacity: 1;
+}
+body.theme-dark .ctrl-btn.repeat-all,
+body.theme-dark .ctrl-btn.repeat-one {
+    color: #ffffff !important;
+    background: rgba(255, 255, 255, 0.14);
+    box-shadow: none;
+}
+
+/* Custom wallpaper fix — always visible above theme backgrounds */
+body.has-custom-wallpaper .main-area {
+    background-color: var(--bg);
+    background-image: var(--custom-bg-image) !important;
+    background-size: cover !important;
+    background-position: center !important;
+    background-attachment: fixed;
+}
+body.has-custom-wallpaper .dynamic-bg {
+    opacity: 0.14 !important;
+}
+
+/* Editable covers on Detail Hero & Stage */
+.detail-cover-editable {
+    position: relative;
+    cursor: pointer;
+}
+.cover-edit-chip {
+    position: absolute;
+    left: 50%;
+    bottom: 10px;
+    transform: translateX(-50%);
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(8, 9, 14, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #f8fafc;
+    font-size: 11px;
+    font-weight: 750;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    z-index: 4;
+}
+.detail-cover-editable:hover .cover-edit-chip {
+    opacity: 1;
+}
+
+/* Custom Cover Modal Preview */
+.cc-preview-wrap {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 12px;
+}
+.cc-preview-img {
+    width: 156px;
+    height: 156px;
+    border-radius: 16px;
+    object-fit: cover;
+    background: #14141d;
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+}
+.cc-preview-img.round {
+    border-radius: 50%;
+}
+
+/* Album Card Like Heart Button */
+.card-like-fab {
+    position: absolute;
+    right: 8px;
+    top: 8px;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(8, 9, 14, 0.78);
+    color: rgba(245, 247, 250, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 3;
+    transition: transform 0.15s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.card-like-fab:hover {
+    transform: scale(1.1);
+    background: rgba(16, 18, 26, 0.94);
+    color: #ffffff;
+}
+.card-like-fab.liked {
+    color: var(--accent);
+    border-color: rgba(30, 215, 96, 0.65);
+    background: rgba(10, 24, 16, 0.88);
+}
+body.theme-dark .card-like-fab.liked {
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.4);
+    background: rgba(30, 30, 40, 0.92);
+}
+
+.btn-ghost.liked-btn {
+    border-color: rgba(30, 215, 96, 0.55);
+    color: var(--accent);
+    background: rgba(30, 215, 96, 0.12);
+}
+body.theme-dark .btn-ghost.liked-btn {
+    border-color: rgba(255, 255, 255, 0.32);
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.1);
+}
+.sidebar-sub-sep {
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: var(--text-muted);
+    padding: 8px 9px 4px;
+}

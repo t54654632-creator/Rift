@@ -36,7 +36,7 @@
             </div>
             <div>
                 <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
-                <div class="brand-tag">v8.2.6</div>
+                <div class="brand-tag">v8.2.7</div>
             </div>
         </div>
 
@@ -365,7 +365,8 @@
             <input id="pl-quick-name" class="modal-input" type="text" placeholder="Новый плейлист (название)..." maxlength="80" style="margin-bottom:0;flex:1;" onkeydown="if(event.key==='Enter') quickCreateAndAddTrack()">
             <button class="btn-primary" style="padding:9px 14px;font-size:12.5px;white-space:nowrap;" onclick="quickCreateAndAddTrack()">+ Создать</button>
         </div>
-        <div class="modal-actions">
+        <div class="modal-actions" style="justify-content:space-between;align-items:center;">
+            <button type="button" class="btn-ghost" style="padding:7px 12px;font-size:12px;" onclick="editPendingTrackCover()">🖼 Сменить обложку</button>
             <button class="btn-ghost" onclick="closeModal('modal-add-pl')">Готово</button>
         </div>
     </div>
@@ -417,8 +418,9 @@
     </div>
     <div class="ym-stage-body">
         <div class="ym-stage-left">
-            <div class="ym-avatar-wrap" id="ym-avatar-wrap">
+            <div class="ym-avatar-wrap detail-cover-editable" id="ym-avatar-wrap" onclick="editCurrentTrackCover()" title="Нажми, чтобы сменить обложку трека">
                 <img id="stage-cover" class="ym-avatar-img" src="" alt="">
+                <span class="cover-edit-chip">✎ Обложка</span>
             </div>
             <div class="ym-stage-track-meta">
                 <div id="stage-title" class="ym-stage-title">Rift</div>
@@ -443,6 +445,9 @@
                     </button>
                     <button class="ctrl-btn" onclick="nextTrack()">
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                    </button>
+                    <button class="ctrl-btn repeat-off" id="stage-repeat" onclick="toggleRepeat()" title="Повтор выключен">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
                     </button>
                     <button class="tr-act-btn" id="btn-stage-dislike" onclick="toggleCurrentDislike()" title="Дизлайк и пропустить (D)">
                         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
@@ -569,7 +574,15 @@
                 <label class="ct-color-item"><span>Карточки</span><input type="color" id="ct-card" value="#14141a" oninput="previewCustomThemeFromInputs()"></label>
                 <label class="ct-color-item"><span>Текст</span><input type="color" id="ct-text" value="#f5f7fa" oninput="previewCustomThemeFromInputs()"></label>
             </div>
-            <input id="ct-bg-image" class="modal-input" type="text" placeholder="Ссылка на фоновую картинку (необязательно)" oninput="previewCustomThemeFromInputs()" style="margin-top:8px;margin-bottom:6px;">
+            <div style="display:flex;gap:6px;align-items:center;margin-top:8px;margin-bottom:6px;">
+                <input id="ct-bg-image" class="modal-input" type="text" placeholder="Ссылка на фон (https://...) или загрузи файл →" oninput="previewCustomThemeFromInputs()" style="margin-bottom:0;flex:1;">
+                <button type="button" class="btn-ghost" style="padding:8px 11px;font-size:12px;white-space:nowrap;" onclick="document.getElementById('ct-bg-file').click()" title="Загрузить фоновую картинку с устройства">🖼 Файл</button>
+                <input type="file" id="ct-bg-file" accept="image/*" style="display:none" onchange="uploadCustomWallpaperFile(event)">
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-sub);margin-bottom:6px;">
+                <span style="white-space:nowrap;">Яркость фона: <b id="ct-bg-op-val">35%</b></span>
+                <input id="ct-bg-opacity" type="range" min="0.1" max="0.8" step="0.05" value="0.35" style="flex:1;accent-color:var(--accent);" oninput="previewCustomThemeFromInputs()">
+            </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
                 <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="saveCustomTheme()">Сохранить тему</button>
                 <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="copyCustomThemeCode()">Скопировать код</button>
@@ -730,6 +743,35 @@
         <div class="modal-actions">
             <button type="button" class="btn-ghost" onclick="closeModal('modal-import-url')">Отмена</button>
             <button type="button" class="btn-primary" id="btn-import-url-go" onclick="submitImportPlaylistUrl()">Импортировать</button>
+        </div>
+    </div>
+</div>
+
+
+<!-- CUSTOM COVER EDITOR MODAL (PLAYLISTS, ARTISTS/GROUPS, TRACKS, ALBUMS) -->
+<div class="modal-bg" id="modal-custom-cover" onclick="if(event.target===this) closeModal('modal-custom-cover')">
+    <div class="modal-box" style="max-width:430px;">
+        <div class="eq-top-row" style="margin-bottom:10px;">
+            <div>
+                <div class="modal-title" id="cc-modal-title" style="margin-bottom:2px;">Сменить обложку</div>
+                <div id="cc-modal-sub" style="font-size:12px;color:var(--text-sub);">Загрузи картинку с устройства или вставь ссылку</div>
+            </div>
+            <button class="ctrl-btn" onclick="closeModal('modal-custom-cover')">✕</button>
+        </div>
+        <div class="cc-preview-wrap">
+            <img id="cc-preview-img" class="cc-preview-img" src="" alt="">
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <button type="button" class="btn-primary" id="btn-cc-upload" style="flex:1;justify-content:center;" onclick="document.getElementById('cc-file-input').click()">🖼 Загрузить с устройства</button>
+            <input type="file" id="cc-file-input" accept="image/*" style="display:none" onchange="handleCustomCoverFile(event)">
+        </div>
+        <input id="cc-url-input" class="modal-input" type="url" placeholder="Или вставь ссылку на картинку (https://...)" oninput="previewCustomCoverUrl()" onkeydown="if(event.key==='Enter') saveCustomCoverModal()">
+        <div class="modal-actions" style="justify-content:space-between;">
+            <button type="button" class="btn-ghost danger" id="btn-cc-reset" onclick="resetCustomCoverModal()">Сбросить</button>
+            <div style="display:flex;gap:8px;">
+                <button type="button" class="btn-ghost" onclick="closeModal('modal-custom-cover')">Отмена</button>
+                <button type="button" class="btn-primary" id="btn-cc-save" onclick="saveCustomCoverModal()">Сохранить</button>
+            </div>
         </div>
     </div>
 </div>

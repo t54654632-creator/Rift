@@ -1,9 +1,22 @@
 const DEFAULT_COVER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Crect width='120' height='120' fill='%23181822'/%3E%3Ccircle cx='60' cy='60' r='34' fill='none' stroke='%231ed760' stroke-width='3' opacity='0.5'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='%239498ad' font-size='34'%3E%E2%99%AB%3C/text%3E%3C/svg%3E";
 const WAVE_BARS = 64;
 
-function coverImgSrc(url, trackId = '') {
-    let u = String(url || '').trim();
+function getCustomCoverUrl(entityType, entityId) {
+    if (!entityType || entityId == null || entityId === '') return '';
+    const map = (typeof state !== 'undefined' && state.customCovers) ? state.customCovers : null;
+    if (!map) return '';
+    return String(map[`${entityType}:${entityId}`] || '').trim();
+}
+
+function coverImgSrc(url, trackId = '', entityType = '', entityId = '') {
     const tid = String(trackId || '').trim();
+    let customU = '';
+    if (entityType && entityId !== '' && entityId != null) {
+        customU = getCustomCoverUrl(entityType, entityId);
+    } else if (tid) {
+        customU = getCustomCoverUrl('track', tid);
+    }
+    let u = String(customU || url || '').trim();
     if (u.startsWith('//')) u = 'https:' + u;
     if (!u) {
         if (/^[A-Za-z0-9_-]{11}$/.test(tid)) {
@@ -11,7 +24,7 @@ function coverImgSrc(url, trackId = '') {
         }
         return DEFAULT_COVER;
     }
-    if (u.startsWith('data:') || u.startsWith('/api/img_proxy') || u.startsWith('/api/offline/cover/')) return u;
+    if (u.startsWith('data:') || u.startsWith('/api/img_proxy') || u.startsWith('/api/offline/cover/') || u.startsWith('/api/custom_media/')) return u;
     if (/^https?:\/\/([^/]*\.)?(googleusercontent\.com|ggpht\.com|ytimg\.com|gstatic\.com|youtube\.com)(\/|$)/i.test(u)) {
         return `/api/img_proxy?url=${encodeURIComponent(u)}${tid ? '&tid=' + encodeURIComponent(tid) : ''}`;
     }
@@ -90,6 +103,13 @@ const state = {
     offlineDownloadingSet: new Set(),
     offlineData: { tracks: [], count: 0, total_bytes: 0, folder: '', can_open_folder: false },
     offlineBatch: { active: false, done: 0, total: 0, failed: 0, label: '', cancel: false },
+    likedAlbums: [],
+    likedAlbumSet: new Set(),
+    albumCache: {},
+    customCovers: {},
+    activeAlbumId: null,
+    activeArtistId: null,
+    activeArtistName: '',
     dynamicRgb: '0, 245, 212',
     queue: [],
     currentIndex: -1,
@@ -589,6 +609,7 @@ async function playIndex(idx, isRetry = false) {
     highlightActiveTrackRows();
 
     ensureEqAudioGraph();
+    audio.loop = (state.repeatMode === 'one');
     audio.src = buildStreamUrl(track, isRetry);
     audio.load();
     audio.play().catch(() => {});
@@ -603,7 +624,7 @@ async function playIndex(idx, isRetry = false) {
 
     // Держим постоянный запас минимум из 5 треков впереди — работает одинаково при пропусках,
     // полном прослушивании и коротких выдачах по 1-3 трека!
-    if (state.autoplayWave && track.source !== 'radio') {
+    if (state.autoplayWave && state.repeatMode === 'off' && track.source !== 'radio' && track.source !== 'local') {
         const remainingAhead = countRemainingAhead();
         if (remainingAhead < 5) {
             state.playedSinceBatch = 0;
@@ -742,7 +763,9 @@ audio.addEventListener('timeupdate', () => {
 audio.addEventListener('ended', () => {
     if (state.repeatMode === 'one') {
         audio.currentTime = 0;
-        audio.play().catch(() => {});
+        audio.play().catch(() => {
+            if (state.currentIndex >= 0) playIndex(state.currentIndex, true);
+        });
         return;
     }
     nextTrack();
@@ -800,16 +823,22 @@ function nextTrack() {
             playIndex(nextIdx);
             return;
         }
+        // Повтор очереди имеет приоритет над автоподбором Волны!
+        if (state.repeatMode === 'all') {
+            state.queue.forEach(t => state.playedIds.delete(t.id));
+            rebuildShuffleBag();
+            if (state.shuffleBag.length) {
+                playIndex(state.shuffleBag.pop());
+            } else {
+                const firstOk = state.queue.findIndex(t => t && !state.dislikedSet.has(t.id));
+                if (firstOk >= 0) playIndex(firstOk);
+            }
+            return;
+        }
         if (state.autoplayWave) {
             const st = document.getElementById('np-status');
             if (st) st.textContent = 'Подбираю следующие треки...';
             appendWaveTracks(getCurrentTrack(), true, state.batchSize);
-            return;
-        }
-        if (state.repeatMode === 'all') {
-            state.queue.forEach(t => state.playedIds.delete(t.id));
-            rebuildShuffleBag();
-            if (state.shuffleBag.length) playIndex(state.shuffleBag.pop());
             return;
         }
         return;
@@ -826,19 +855,24 @@ function nextTrack() {
     }
     if (nextIdx !== -1) {
         playIndex(nextIdx);
+    } else if (state.repeatMode === 'all') {
+        // Повтор очереди строго зацикливает текущую очередь с начала!
+        const firstOk = state.queue.findIndex(t => t && !state.dislikedSet.has(t.id));
+        if (firstOk >= 0) playIndex(firstOk);
     } else if (state.autoplayWave) {
         const st = document.getElementById('np-status');
         if (st) st.textContent = 'Подбираю следующие треки...';
         appendWaveTracks(getCurrentTrack(), true, state.batchSize);
-    } else if (state.repeatMode === 'all') {
-        const firstOk = state.queue.findIndex(t => t && !state.dislikedSet.has(t.id));
-        if (firstOk >= 0) playIndex(firstOk);
     }
 }
 
 function prevTrack() {
     if (audio.currentTime > 4) { audio.currentTime = 0; return; }
-    if (state.currentIndex > 0) playIndex(state.currentIndex - 1);
+    if (state.currentIndex > 0) {
+        playIndex(state.currentIndex - 1);
+    } else if (state.repeatMode === 'all' && state.queue.length > 1) {
+        playIndex(state.queue.length - 1);
+    }
 }
 
 function toggleShuffle() {
@@ -850,13 +884,49 @@ function toggleShuffle() {
     toast(state.shuffle ? 'Рандом без повторов включён' : 'Перемешивание выключено');
 }
 
+function repeatIconSvg(mode, size = 16) {
+    if (mode === 'one') {
+        // Иконка повтора ОДНОГО трека с чёткой цифрой 1
+        return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><path d="M11 10h1.5v5"/><path d="M10.8 15h3.2"/></svg>`;
+    }
+    if (mode === 'all') {
+        // Иконка повтора ВСЕЙ ОЧЕРЕДИ (стрелки + индикатор-точка под ними)
+        return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 2 21 6 17 10"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><polyline points="7 20 3 16 7 12"/><path d="M21 13v0a3 3 0 0 1-3 3H3"/><circle cx="12" cy="21.5" r="1.6" fill="currentColor" stroke="none"/></svg>`;
+    }
+    // Иконка когда повтор ВЫКЛЮЧЕН (перечёркнутая / приглушённая)
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 2 21 6 17 10"/><path d="M8.5 6H21"/><path d="M3 11V9a4 4 0 0 1 1.2-2.8"/><polyline points="7 22 3 18 7 14"/><path d="M15.5 18H3"/><path d="M21 13v2a4 4 0 0 1-1.2 2.8"/><line x1="2.5" y1="2.5" x2="21.5" y2="21.5"/></svg>`;
+}
+
+function renderRepeatButtons() {
+    const mode = state.repeatMode || 'off';
+    const titles = {
+        off: 'Повтор выключен (нажми для повтора очереди)',
+        all: 'Повтор очереди (нажми для повтора одного трека)',
+        one: 'Повтор трека — 1 (нажми чтобы выключить)',
+    };
+    const targets = [
+        ['btn-repeat', 17],
+        ['fs-repeat', 21],
+        ['stage-repeat', 19],
+    ];
+    for (const [id, sz] of targets) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        el.classList.remove('active', 'repeat-off', 'repeat-all', 'repeat-one');
+        el.classList.add(`repeat-${mode}`);
+        if (mode !== 'off') el.classList.add('active');
+        el.title = titles[mode] || titles.off;
+        el.innerHTML = repeatIconSvg(mode, sz);
+    }
+    audio.loop = (mode === 'one');
+}
+
 function toggleRepeat() {
     const order = ['off', 'all', 'one'];
     state.repeatMode = order[(order.indexOf(state.repeatMode) + 1) % order.length];
-    const on = state.repeatMode !== 'off';
-    document.getElementById('btn-repeat').classList.toggle('active', on);
-    document.getElementById('fs-repeat').classList.toggle('active', on);
-    toast({ off: 'Повтор выключен', all: 'Повтор очереди', one: 'Повтор трека' }[state.repeatMode]);
+    try { localStorage.setItem('rift_repeat_mode', state.repeatMode); } catch (e) {}
+    renderRepeatButtons();
+    toast({ off: 'Повтор выключен', all: 'Повтор очереди включён', one: 'Повтор трека (1) включён' }[state.repeatMode]);
 }
 
 function toggleMute() {
@@ -924,10 +994,12 @@ window.addEventListener('keydown', (e) => {
     else if (e.key === 'Escape') {
         closeYmStage();
         closeModal('modal-eq');
+        await saveCustomTheme(true);
         closeModal('modal-settings');
         closeModal('modal-wave-tuner');
         closeModal('modal-create-pl');
         closeModal('modal-add-pl');
+        closeModal('modal-custom-cover');
     }
 });
 
@@ -1687,6 +1759,15 @@ async function fetchLibrary() {
             state.offlineSet = new Set(data.offline_ids);
             updateOfflineCountBadges();
         }
+        state.likedAlbums = Array.isArray(data.liked_albums) ? data.liked_albums : [];
+        state.likedAlbumSet = new Set(state.likedAlbums.map(a => a.id));
+        for (const al of state.likedAlbums) {
+            if (al && al.id) state.albumCache[al.id] = al;
+        }
+        if (data.custom_covers && typeof data.custom_covers === 'object') {
+            state.customCovers = data.custom_covers;
+            try { localStorage.setItem('rift_custom_covers_v1', JSON.stringify(state.customCovers)); } catch (e) {}
+        }
         state.playlistTrackMap = {};
         for (const pl of data.playlists || []) {
             state.playlistTrackMap[pl.id] = new Set(pl.track_ids || []);
@@ -1733,8 +1814,9 @@ function renderSidebarPlaylists() {
         </button>
     `;
     for (const pl of state.library.playlists || []) {
-        const thumb = pl.cover
-            ? `<img class="pl-thumb" src="${esc(coverImgSrc(pl.cover))}" onerror="riftImgErr(this)" alt="">`
+        const plCov = getCustomCoverUrl('playlist', pl.id) || pl.cover;
+        const thumb = plCov
+            ? `<img class="pl-thumb" src="${esc(coverImgSrc(plCov, '', 'playlist', pl.id))}" onerror="riftImgErr(this)" alt="">`
             : `<div class="pl-thumb"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>`;
         html += `
             <button class="pl-nav-item ${state.view === 'playlist' && state.activePlaylistId === pl.id ? 'active' : ''}" onclick="openPlaylistView(${pl.id})">
@@ -1745,6 +1827,21 @@ function renderSidebarPlaylists() {
                 </div>
             </button>
         `;
+    }
+    if ((state.likedAlbums || []).length) {
+        html += `<div class="sidebar-sub-sep">Избранные альбомы</div>`;
+        for (const al of state.likedAlbums.slice(0, 12)) {
+            const alCov = coverImgSrc(al.cover, '', 'album', al.id);
+            html += `
+                <button class="pl-nav-item ${state.view === 'album' && state.activeAlbumId === al.id ? 'active' : ''}" onclick="openAlbumView('${esc(al.id)}')">
+                    <img class="pl-thumb" src="${esc(alCov)}" onerror="riftImgErr(this)" alt="">
+                    <div class="pl-nav-meta">
+                        <div class="pl-nav-name">${esc(al.title)}</div>
+                        <div class="pl-nav-sub">Альбом · ${esc(al.artist || 'Исполнитель')}</div>
+                    </div>
+                </button>
+            `;
+        }
     }
     box.innerHTML = html;
 }
@@ -1974,6 +2071,7 @@ async function addTrackToPlaylist(playlistId, track, closeAfter = true) {
         await fetchLibrary();
         if (closeAfter) {
             closeModal('modal-add-pl');
+        closeModal('modal-custom-cover');
             state.pendingTrackForPlaylist = null;
         } else {
             renderAddToPlaylistModalList();
@@ -2128,7 +2226,7 @@ function renderTrackListHtml(tracks, opts = {}) {
         const bm = badgeMeta(t.source);
         const sizeLabel = (opts.offlineView && t.size_bytes) ? ` · ${fmtBytes(t.size_bytes)}` : '';
         return `
-            <div class="track-row ${active ? 'active' : ''} src-${bm.cls}" data-tid="${esc(t.id)}" onclick="playFromList('${listKey}', ${i})">
+            <div class="track-row ${active ? 'active' : ''} src-${bm.cls}" data-tid="${esc(t.id)}" onclick="playFromList('${listKey}', ${i})" oncontextmenu="event.preventDefault(); openCustomCoverModal('track', '${esc(t.id)}', '${esc(t.title)}', '${esc(t.cover || '')}', false)">
                 <div class="tr-idx tabular">${i + 1}</div>
                 <div class="tr-cover-wrap">
                     <img class="tr-cover" src="${esc(coverImgSrc(t.cover, t.id))}" data-tid="${esc(t.id)}" onerror="riftImgErr(this)" loading="lazy" alt="">
@@ -2254,6 +2352,13 @@ async function renderHomeView() {
             <div class="section-head"><h2 class="section-title">Под твой вайб</h2></div>
             ${renderSkeletons('cards')}
         </div>
+        ${(state.likedAlbums || []).length ? `
+            <div class="section-head">
+                <h2 class="section-title">Избранные альбомы</h2>
+                <span class="section-sub">${state.likedAlbums.length} в локальной базе</span>
+            </div>
+            ${renderAlbumCardsHtml(state.likedAlbums)}
+        ` : ''}
         ${ymQuickHtml}
         ${state.ymEnabled ? `<div id="ym-landing-home">${renderSkeletons('cards')}</div>` : ''}
         ${historyHtml}
@@ -2288,7 +2393,7 @@ async function renderHomeView() {
             <div class="cards-grid">
                 ${d.artists.map(a => `
                     <div class="media-card" onclick="openArtistView('${esc(a.id)}', '${esc(a.name)}')">
-                        <div class="media-card-img-wrap round"><img class="media-card-img" src="${esc(coverImgSrc(a.cover))}" onerror="riftImgErr(this)" loading="lazy" alt=""></div>
+                        <div class="media-card-img-wrap round"><img class="media-card-img" src="${esc(coverImgSrc(a.cover, '', 'artist', a.id))}" onerror="riftImgErr(this)" loading="lazy" alt=""></div>
                         <div class="media-card-title">${esc(a.name)}</div>
                         <div class="media-card-sub">${esc(a.subscribers || 'Исполнитель')}</div>
                     </div>
@@ -2299,15 +2404,7 @@ async function renderHomeView() {
     if (d.albums?.length) {
         html += `
             <div class="section-head"><h2 class="section-title">Подборка альбомов</h2></div>
-            <div class="cards-grid">
-                ${d.albums.map(al => `
-                    <div class="media-card" onclick="openAlbumView('${esc(al.id)}')">
-                        <div class="media-card-img-wrap"><img class="media-card-img" src="${esc(coverImgSrc(al.cover))}" onerror="riftImgErr(this)" loading="lazy" alt=""></div>
-                        <div class="media-card-title">${esc(al.title)}</div>
-                        <div class="media-card-sub">${esc(al.artist)}${al.year ? ' · ' + esc(al.year) : ''}</div>
-                    </div>
-                `).join('')}
-            </div>
+            ${renderAlbumCardsHtml(d.albums)}
         `;
     }
     dyn.innerHTML = html || '<div class="empty-box"><strong>Чарты недоступны</strong>Используйте поиск сверху.</div>';
@@ -2495,7 +2592,7 @@ function renderArtistCardsHtml(list) {
             <div class="media-card" onclick="openArtistView('${esc(a.id)}', '${esc(a.name)}')">
                 <div class="media-card-img-wrap round">
                     <span class="card-src-pill ${bm.cls}">${bm.text}</span>
-                    <img class="media-card-img" src="${esc(coverImgSrc(a.cover))}" onerror="riftImgErr(this)" loading="lazy" alt="">
+                    <img class="media-card-img" src="${esc(coverImgSrc(a.cover, '', 'artist', a.id))}" onerror="riftImgErr(this)" loading="lazy" alt="">
                 </div>
                 <div class="media-card-title">${esc(a.name)}</div>
                 <div class="media-card-sub">${esc(a.subscribers || fallbackSub)}</div>
@@ -2505,13 +2602,18 @@ function renderArtistCardsHtml(list) {
 }
 
 function renderAlbumCardsHtml(list) {
-    return `<div class="cards-grid">${list.map(al => {
+    return `<div class="cards-grid">${(list || []).map(al => {
+        if (al && al.id) state.albumCache[al.id] = { ...al };
         const isYm = al.source === 'ym' || String(al.id || '').startsWith('ym_');
+        const liked = state.likedAlbumSet.has(al.id);
         return `
             <div class="media-card" onclick="openAlbumView('${esc(al.id)}')">
                 <div class="media-card-img-wrap">
                     <span class="card-src-pill ${isYm ? 'ym' : 'ytm'}">${isYm ? 'ЯМ' : 'YTM'}</span>
-                    <img class="media-card-img" src="${esc(coverImgSrc(al.cover))}" onerror="riftImgErr(this)" loading="lazy" alt="">
+                    <button type="button" class="card-like-fab ${liked ? 'liked' : ''}" data-albid="${esc(al.id)}" title="${liked ? 'Убрать альбом из избранного' : 'Добавить альбом в избранное'}" onclick="event.stopPropagation(); toggleLikeAlbumById('${esc(al.id)}', this)">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="${liked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+                    </button>
+                    <img class="media-card-img" src="${esc(coverImgSrc(al.cover, '', 'album', al.id))}" onerror="riftImgErr(this)" loading="lazy" alt="">
                 </div>
                 <div class="media-card-title">${esc(al.title)}</div>
                 <div class="media-card-sub">${esc(al.artist)}${al.year ? ' · ' + esc(al.year) : ''}</div>
@@ -2583,6 +2685,8 @@ function renderSearchResults() {
 }
 
 function renderArtistPageHtml(data) {
+    state.activeArtistId = data.id || null;
+    state.activeArtistName = data.name || '';
     const src = data.source || (String(data.id || '').startsWith('ym_') ? 'ym' : (String(data.id || '').startsWith('sc_') ? 'sc' : 'ytm'));
     const isYm = src === 'ym';
     const isSc = src === 'sc';
@@ -2590,7 +2694,10 @@ function renderArtistPageHtml(data) {
     const secSuffix = isYm ? ' (ЯМ 320k)' : (isSc ? ' (SoundCloud)' : '');
     return `
         <div class="detail-hero">
-            <img class="detail-cover round" src="${esc(coverImgSrc(data.cover))}" onerror="riftImgErr(this)" alt="">
+            <div class="detail-cover round detail-cover-editable" onclick="openCustomCoverModal('artist', '${esc(data.id)}', '${esc(data.name)}', '${esc(data.cover || '')}', true)" title="Нажми, чтобы сменить фото артиста / группы">
+                <img class="detail-cover round" style="width:100%;height:100%;box-shadow:none;" src="${esc(coverImgSrc(data.cover, '', 'artist', data.id))}" onerror="riftImgErr(this)" alt="">
+                <span class="cover-edit-chip">✎ Фото</span>
+            </div>
             <div class="detail-meta">
                 <div class="detail-type ${isYm ? 'ym' : (isSc ? 'sc' : '')}">Исполнитель · ${typeLabel}</div>
                 <h1 class="detail-title">${esc(data.name)}</h1>
@@ -2598,6 +2705,7 @@ function renderArtistPageHtml(data) {
                 <div class="detail-actions">
                     ${data.tracks?.length ? `<button class="btn-primary ${isYm ? 'ym' : (isSc ? 'sc' : '')}" onclick="playFromCurrentView(0)">▶ Слушать</button>` : ''}
                     <button class="btn-ghost" style="border-color:rgba(255,204,0,0.45);color:var(--ym-accent);" onclick="launchWaveByArtist('${esc(data.name)}', '${esc(isYm ? data.id : '')}')">🌊 Моя волна по артисту</button>
+                    <button class="btn-ghost" onclick="openCustomCoverModal('artist', '${esc(data.id)}', '${esc(data.name)}', '${esc(data.cover || '')}', true)">🖼 Сменить фото</button>
                     ${(!isYm && state.ymEnabled) ? `<button class="btn-ghost" onclick="openArtistByName('${esc(data.name)}', 'ym')">⚡ Яндекс Музыка</button>` : ''}
                     ${!isSc ? `<button class="btn-ghost" onclick="openArtistByName('${esc(data.name)}', 'sc')">☁️ SoundCloud</button>` : ''}
                     ${(isYm || isSc) ? `<button class="btn-ghost" onclick="openArtistByName('${esc(data.name)}', 'ytm')">YouTube Music</button>` : ''}
@@ -2647,17 +2755,32 @@ async function openArtistView(artistId, artistName = '') {
 
 async function openAlbumView(albumId) {
     state.view = 'album';
+    state.activeAlbumId = albumId;
     setActiveNav('');
+    renderSidebarPlaylists();
     const main = document.getElementById('main-content');
     main.innerHTML = renderSkeletons('tracks');
     try {
         const res = await fetch(`/api/album/${encodeURIComponent(albumId)}`);
         const data = await res.json();
         if (data.error) throw new Error(data.error);
+        state.albumCache[data.id] = {
+            id: data.id,
+            source: data.source || (String(data.id || '').startsWith('ym_') ? 'ym' : 'ytm'),
+            title: data.title || 'Альбом',
+            artist: data.artist || '',
+            year: data.year || '',
+            cover: data.cover || '',
+            track_count: data.track_count || (data.tracks || []).length,
+        };
         const isYm = data.source === 'ym' || String(data.id || '').startsWith('ym_');
+        const likedAlb = state.likedAlbumSet.has(data.id);
         main.innerHTML = `
             <div class="detail-hero">
-                <img class="detail-cover" src="${esc(coverImgSrc(data.cover))}" onerror="riftImgErr(this)" alt="">
+                <div class="detail-cover detail-cover-editable" onclick="openCustomCoverModal('album', '${esc(data.id)}', '${esc(data.title)}', '${esc(data.cover || '')}', false)" title="Нажми, чтобы сменить обложку альбома">
+                    <img class="detail-cover" style="width:100%;height:100%;box-shadow:none;" src="${esc(coverImgSrc(data.cover, '', 'album', data.id))}" onerror="riftImgErr(this)" alt="">
+                    <span class="cover-edit-chip">✎ Обложка</span>
+                </div>
                 <div class="detail-meta">
                     <div class="detail-type ${isYm ? 'ym' : ''}">Альбом · ${isYm ? 'Яндекс Музыка · 320 кбит/с' : 'YouTube Music'}</div>
                     <h1 class="detail-title">${esc(data.title)}</h1>
@@ -2665,7 +2788,10 @@ async function openAlbumView(albumId) {
                         <span class="tr-artist-link" onclick="openArtistFromTrack('${esc(data.artist_id || '')}', '${esc(data.artist)}')">${esc(data.artist)}</span>${data.year ? ' · ' + esc(data.year) : ''} · ${data.track_count} треков
                     </div>
                     <div class="detail-actions">
-                        <button class="btn-primary ${isYm ? 'ym' : ''}" onclick="playFromCurrentView(0)">▶ Слушать</button><button class="btn-ghost" onclick="downloadCurrentViewOffline('${esc(data.title)}')">⬇ Скачать альбом</button>
+                        <button class="btn-primary ${isYm ? 'ym' : ''}" onclick="playFromCurrentView(0)">▶ Слушать</button>
+                        <button class="btn-ghost ${likedAlb ? 'liked-btn' : ''}" id="btn-album-hero-like" onclick="toggleLikeAlbumById('${esc(data.id)}', this)">${likedAlb ? '♥ В избранном' : '♡ В избранное'}</button>
+                        <button class="btn-ghost" onclick="downloadCurrentViewOffline('${esc(data.title)}')">⬇ Скачать альбом</button>
+                        <button class="btn-ghost" onclick="openCustomCoverModal('album', '${esc(data.id)}', '${esc(data.title)}', '${esc(data.cover || '')}', false)">🖼 Обложка</button>
                     </div>
                 </div>
             </div>
@@ -2721,12 +2847,13 @@ function renderLibraryView() {
             </div>
             ${pls.map(p => `
                 <div class="media-card" onclick="openPlaylistView(${p.id})">
-                    <div class="media-card-img-wrap"><img class="media-card-img" src="${esc(coverImgSrc(p.cover))}" onerror="riftImgErr(this)" loading="lazy" alt=""></div>
+                    <div class="media-card-img-wrap"><img class="media-card-img" src="${esc(coverImgSrc(p.cover, '', 'playlist', p.id))}" onerror="riftImgErr(this)" loading="lazy" alt=""></div>
                     <div class="media-card-title">${esc(p.name)}</div>
                     <div class="media-card-sub">${p.track_count} треков</div>
                 </div>
             `).join('')}
         </div>
+        ${(state.likedAlbums || []).length ? `<div class="section-head"><h2 class="section-title">Избранные альбомы</h2><span class="section-sub">${state.likedAlbums.length} альбомов</span></div>${renderAlbumCardsHtml(state.likedAlbums)}` : ''}
         ${(state.library.history || []).length ? `<div class="section-head"><h2 class="section-title">История прослушивания</h2></div>${renderTrackListHtml(state.library.history)}` : ''}
     `;
 }
@@ -2763,13 +2890,17 @@ async function openPlaylistView(playlistId) {
         if (pl.error) throw new Error(pl.error);
         main.innerHTML = `
             <div class="detail-hero">
-                <img class="detail-cover" src="${esc(coverImgSrc(pl.cover))}" onerror="riftImgErr(this)" alt="">
+                <div class="detail-cover detail-cover-editable" onclick="openCustomCoverModal('playlist', '${pl.id}', '${esc(pl.name)}', '${esc(pl.cover || '')}', false)" title="Нажми, чтобы сменить обложку плейлиста">
+                    <img class="detail-cover" style="width:100%;height:100%;box-shadow:none;" src="${esc(coverImgSrc(pl.cover, '', 'playlist', pl.id))}" onerror="riftImgErr(this)" alt="">
+                    <span class="cover-edit-chip">✎ Обложка</span>
+                </div>
                 <div class="detail-meta">
                     <div class="detail-type">Плейлист</div>
                     <h1 class="detail-title">${esc(pl.name)}</h1>
                     <div class="detail-sub">${esc(pl.description || '')}${pl.description ? ' · ' : ''}${pl.tracks.length} треков</div>
                     <div class="detail-actions">
                         ${pl.tracks.length ? `<button class="btn-primary" onclick="playFromCurrentView(0)">▶ Слушать</button><button class="btn-ghost" onclick="downloadCurrentViewOffline('${esc(pl.name)}')">⬇ Скачать всё</button>` : ''}
+                        <button class="btn-ghost" onclick="openCustomCoverModal('playlist', '${pl.id}', '${esc(pl.name)}', '${esc(pl.cover || '')}', false)">🖼 Обложка</button>
                         <button class="btn-ghost danger" onclick="deletePlaylist(${pl.id})">Удалить</button>
                     </div>
                 </div>
@@ -3650,7 +3781,7 @@ function pushPlayerStateToIsland(force = false) {
         title: t ? t.title : 'Ничего не играет',
         artist: t ? t.artist : 'Включи трек или волну',
         album: t ? (t.album || '') : '',
-        cover: t ? (t.cover || '') : '',
+        cover: t ? (getCustomCoverUrl('track', t.id) || t.cover || '') : '',
         source: t ? t.source : 'ytm',
         playing: !audio.paused && Boolean(audio.src),
         current_time: Number(audio.currentTime || 0),
@@ -3790,6 +3921,8 @@ function dismissFallbackBanner() {
     try { sessionStorage.setItem('rift_fb_dismissed', '1'); } catch (e) {}
 }
 
+try { const _rm = localStorage.getItem('rift_repeat_mode'); if (_rm === 'all' || _rm === 'one') state.repeatMode = _rm; } catch (e) {}
+renderRepeatButtons();
 applyTheme(currentThemeId, false);
 applyPerformancePreset(currentPerfPreset, false, false);
 initFallbackBanner();
@@ -3808,7 +3941,7 @@ if (isAndroidApp) {
 }
 
 window.riftHandleBack = function () {
-    const openModals = ['modal-import-url', 'modal-wifi-sync', 'modal-wave-tuner', 'modal-settings', 'modal-eq', 'modal-add-pl', 'modal-create-pl'];
+    const openModals = ['modal-custom-cover', 'modal-import-url', 'modal-wifi-sync', 'modal-wave-tuner', 'modal-settings', 'modal-eq', 'modal-add-pl', 'modal-create-pl'];
     for (const id of openModals) {
         if (document.getElementById(id)?.classList.contains('open')) {
             closeModal(id);
@@ -3851,25 +3984,51 @@ let customThemeState = {
     bg_opacity: 0.25,
 };
 
-function applyCustomThemeVars(ct) {
-    const root = document.documentElement;
-    if (!ct || !ct.enabled) {
-        ['--accent', '--bg', '--bg-sidebar', '--card', '--text', '--custom-bg-image'].forEach((v) => root.style.removeProperty(v));
-        document.body.classList.remove('has-custom-wallpaper');
-        return;
+function resolveWallpaperCssUrl(rawUrl) {
+    let u = String(rawUrl || '').trim();
+    if (!u) return '';
+    if (u.startsWith('//')) u = 'https:' + u;
+    if (u.startsWith('/api/custom_media/') || u.startsWith('/api/img_proxy') || u.startsWith('data:image/')) return u;
+    if (/^https?:\/\/([^/]*\.)?(googleusercontent\.com|ggpht\.com|ytimg\.com|gstatic\.com|youtube\.com)(\/|$)/i.test(u)) {
+        return `/api/img_proxy?url=${encodeURIComponent(u)}`;
     }
-    if (ct.accent) root.style.setProperty('--accent', ct.accent);
-    if (ct.bg) root.style.setProperty('--bg', ct.bg);
-    if (ct.sidebar) root.style.setProperty('--bg-sidebar', ct.sidebar);
-    if (ct.card) root.style.setProperty('--card', ct.card);
-    if (ct.text) root.style.setProperty('--text', ct.text);
-    const imgUrl = (ct.bg_image || '').trim();
-    if (imgUrl && /^https?:\/\//i.test(imgUrl)) {
-        root.style.setProperty('--custom-bg-image', `linear-gradient(rgba(10,10,13,${1 - (ct.bg_opacity ?? 0.25)}), rgba(10,10,13,0.92)), url("${imgUrl.replace(/"/g, '')}")`);
-        document.body.classList.add('has-custom-wallpaper');
+    if (/^https?:\/\//i.test(u)) return u;
+    return '';
+}
+
+function applyCustomThemeVars(ct) {
+    const body = document.body;
+    const root = document.documentElement;
+    const imgRaw = String(ct?.bg_image || '').trim();
+    const imgUrl = resolveWallpaperCssUrl(imgRaw);
+    const hasColors = Boolean(ct && ct.enabled);
+
+    if (!hasColors) {
+        ['--accent', '--bg', '--bg-sidebar', '--card', '--text'].forEach((v) => {
+            root.style.removeProperty(v);
+            body.style.removeProperty(v);
+        });
+    } else {
+        if (ct.accent) { root.style.setProperty('--accent', ct.accent); body.style.setProperty('--accent', ct.accent); }
+        if (ct.bg) { root.style.setProperty('--bg', ct.bg); body.style.setProperty('--bg', ct.bg); }
+        if (ct.sidebar) { root.style.setProperty('--bg-sidebar', ct.sidebar); body.style.setProperty('--bg-sidebar', ct.sidebar); }
+        if (ct.card) { root.style.setProperty('--card', ct.card); body.style.setProperty('--card', ct.card); }
+        if (ct.text) { root.style.setProperty('--text', ct.text); body.style.setProperty('--text', ct.text); }
+    }
+
+    // Фон применяется всегда, если задана картинка (даже без смены цветов и после перезапуска!)
+    if (imgUrl) {
+        const op = Math.max(0.1, Math.min(0.85, Number(ct?.bg_opacity ?? 0.35)));
+        const topDark = (1 - op).toFixed(2);
+        const botDark = Math.min(0.95, 1 - op * 0.45).toFixed(2);
+        const cssVal = `linear-gradient(180deg, rgba(8,8,12,${topDark}), rgba(8,8,12,${botDark})), url("${imgUrl.replace(/"/g, '%22')}")`;
+        root.style.setProperty('--custom-bg-image', cssVal);
+        body.style.setProperty('--custom-bg-image', cssVal);
+        body.classList.add('has-custom-wallpaper');
     } else {
         root.style.removeProperty('--custom-bg-image');
-        document.body.classList.remove('has-custom-wallpaper');
+        body.style.removeProperty('--custom-bg-image');
+        body.classList.remove('has-custom-wallpaper');
     }
 }
 
@@ -3882,9 +4041,17 @@ function syncCustomThemeInputs(ct) {
     if (document.getElementById('ct-card')) document.getElementById('ct-card').value = ct.card || '#14141a';
     if (document.getElementById('ct-text')) document.getElementById('ct-text').value = ct.text || '#f5f7fa';
     if (document.getElementById('ct-bg-image')) document.getElementById('ct-bg-image').value = ct.bg_image || '';
+    const op = Number(ct.bg_opacity ?? 0.35);
+    const opSl = document.getElementById('ct-bg-opacity');
+    const opLbl = document.getElementById('ct-bg-op-val');
+    if (opSl) opSl.value = String(op);
+    if (opLbl) opLbl.textContent = `${Math.round(op * 100)}%`;
 }
 
 function readCustomThemeFromInputs() {
+    const opVal = parseFloat(document.getElementById('ct-bg-opacity')?.value ?? '0.35');
+    const opLbl = document.getElementById('ct-bg-op-val');
+    if (opLbl && !isNaN(opVal)) opLbl.textContent = `${Math.round(opVal * 100)}%`;
     return {
         enabled: Boolean(document.getElementById('ct-enabled')?.checked),
         name: 'Моя тема',
@@ -3894,7 +4061,7 @@ function readCustomThemeFromInputs() {
         card: document.getElementById('ct-card')?.value || '#14141a',
         text: document.getElementById('ct-text')?.value || '#f5f7fa',
         bg_image: (document.getElementById('ct-bg-image')?.value || '').trim(),
-        bg_opacity: 0.28,
+        bg_opacity: isNaN(opVal) ? 0.35 : opVal,
     };
 }
 
@@ -3904,30 +4071,89 @@ function previewCustomThemeFromInputs() {
 }
 
 async function loadCustomThemeOnBoot() {
+    // 1. Мгновенно восстанавливаем из кэша localStorage (чтобы фон не мигал и не пропадал при старте)
+    try {
+        const cachedCt = JSON.parse(localStorage.getItem('rift_custom_theme_v1') || 'null');
+        if (cachedCt && typeof cachedCt === 'object') {
+            customThemeState = Object.assign({}, customThemeState, cachedCt);
+            syncCustomThemeInputs(customThemeState);
+            applyCustomThemeVars(customThemeState);
+        }
+    } catch (e) {}
+    try {
+        const cachedCovs = JSON.parse(localStorage.getItem('rift_custom_covers_v1') || 'null');
+        if (cachedCovs && typeof cachedCovs === 'object') {
+            state.customCovers = cachedCovs;
+        }
+    } catch (e) {}
+
+    // 2. Синхронизируем с custom_theme.json на диске (если там пусто, а в localStorage был фон — досохраняем на диск!)
     try {
         const res = await fetch('/api/settings/theme/custom');
         if (res.ok) {
-            customThemeState = await res.json();
-            syncCustomThemeInputs(customThemeState);
-            applyCustomThemeVars(customThemeState);
+            const srv = await res.json();
+            if (srv && typeof srv === 'object') {
+                if (!srv.bg_image && customThemeState.bg_image) {
+                    await fetch('/api/settings/theme/custom', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(customThemeState),
+                    }).catch(() => {});
+                } else {
+                    customThemeState = Object.assign({}, customThemeState, srv);
+                    try { localStorage.setItem('rift_custom_theme_v1', JSON.stringify(customThemeState)); } catch (e) {}
+                }
+                syncCustomThemeInputs(customThemeState);
+                applyCustomThemeVars(customThemeState);
+            }
         }
     } catch (e) {}
     const pcNote = document.getElementById('pc-python-notice');
     if (pcNote && isAndroidApp) pcNote.style.display = 'none';
 }
 
-async function saveCustomTheme() {
+async function saveCustomTheme(silent = false) {
     customThemeState = readCustomThemeFromInputs();
     applyCustomThemeVars(customThemeState);
+    try { localStorage.setItem('rift_custom_theme_v1', JSON.stringify(customThemeState)); } catch (e) {}
     try {
         await fetch('/api/settings/theme/custom', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(customThemeState),
         });
-        toast(customThemeState.enabled ? 'Своя тема сохранена' : 'Стандартная тема возвращена');
+        if (!silent) {
+            toast((customThemeState.enabled || customThemeState.bg_image) ? 'Своя тема и фон сохранены' : 'Стандартная тема возвращена');
+        }
     } catch (e) {
-        toast('Не удалось сохранить тему', true);
+        if (!silent) toast('Не удалось сохранить тему', true);
+    }
+}
+
+async function uploadCustomWallpaperFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    toast('Загружаем фоновую картинку...');
+    try {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('entity_type', 'wallpaper');
+        const res = await fetch('/api/covers/upload', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Не удалось загрузить фон', true);
+            return;
+        }
+        const inp = document.getElementById('ct-bg-image');
+        if (inp) inp.value = data.url;
+        const chk = document.getElementById('ct-enabled');
+        if (chk) chk.checked = true;
+        await saveCustomTheme(true);
+        toast('Фоновая картинка сохранена ✓');
+    } catch (err) {
+        toast('Ошибка загрузки картинки фона', true);
+    } finally {
+        e.target.value = '';
     }
 }
 
@@ -4503,4 +4729,223 @@ async function renderOfflineView() {
     await fetchOfflineList(false);
     if (state.view !== 'offline') return;
     paintOfflineViewDom();
+}
+
+
+// ==============================================================================
+// v8.2.7 — LIKED ALBUMS & CUSTOM COVERS EDITOR (PLAYLISTS, ARTISTS, TRACKS, ALBUMS)
+// ==============================================================================
+
+async function toggleLikeAlbumById(albumId, btnEl = null) {
+    if (!albumId) return;
+    const alb = state.albumCache[albumId] || (state.likedAlbums || []).find(a => a.id === albumId) || { id: albumId, title: 'Альбом' };
+    try {
+        const res = await fetch('/api/albums/like/toggle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ album: alb }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Не удалось обновить избранный альбом', true);
+            return;
+        }
+        if (data.liked) {
+            state.likedAlbumSet.add(albumId);
+            toast(`Альбом в избранном: ${alb.title || albumId}`);
+        } else {
+            state.likedAlbumSet.delete(albumId);
+            toast(`Альбом убран из избранного: ${alb.title || albumId}`);
+        }
+        // Синхронизируем все сердечки этого альбома на экране
+        document.querySelectorAll(`.card-like-fab[data-albid="${CSS.escape(albumId)}"]`).forEach(b => {
+            b.classList.toggle('liked', Boolean(data.liked));
+            b.title = data.liked ? 'Убрать альбом из избранного' : 'Добавить альбом в избранное';
+            const svg = b.querySelector('svg');
+            if (svg) svg.setAttribute('fill', data.liked ? 'currentColor' : 'none');
+        });
+        const heroBtn = document.getElementById('btn-album-hero-like');
+        if (heroBtn && state.activeAlbumId === albumId) {
+            heroBtn.classList.toggle('liked-btn', Boolean(data.liked));
+            heroBtn.textContent = data.liked ? '♥ В избранном' : '♡ В избранное';
+        }
+        if (btnEl && data.liked) triggerHeartPop(btnEl);
+        await fetchLibrary();
+        if (state.view === 'home') renderHomeView();
+        else if (state.view === 'library') renderLibraryView();
+    } catch (e) {
+        toast('Ошибка сети при сохранении альбома', true);
+    }
+}
+
+let customCoverEditCtx = { type: '', id: '', title: '', fallbackUrl: '', isRound: false };
+
+function openCustomCoverModal(entityType, entityId, title = '', fallbackUrl = '', isRound = false) {
+    if (!entityType || entityId == null || entityId === '') return;
+    customCoverEditCtx = {
+        type: String(entityType),
+        id: String(entityId),
+        title: String(title || ''),
+        fallbackUrl: String(fallbackUrl || ''),
+        isRound: Boolean(isRound),
+    };
+    const labels = {
+        playlist: 'Обложка плейлиста',
+        artist: 'Фото артиста / группы',
+        album: 'Обложка альбома',
+        track: 'Обложка трека',
+    };
+    const titleEl = document.getElementById('cc-modal-title');
+    const subEl = document.getElementById('cc-modal-sub');
+    const urlInp = document.getElementById('cc-url-input');
+    const prevImg = document.getElementById('cc-preview-img');
+    const existing = getCustomCoverUrl(customCoverEditCtx.type, customCoverEditCtx.id);
+
+    if (titleEl) titleEl.textContent = labels[customCoverEditCtx.type] || 'Сменить обложку';
+    if (subEl) subEl.textContent = customCoverEditCtx.title || 'Выбери файл с устройства или вставь ссылку';
+    if (urlInp) urlInp.value = existing || '';
+    if (prevImg) {
+        prevImg.classList.toggle('round', customCoverEditCtx.isRound);
+        prevImg.onerror = () => { prevImg.src = DEFAULT_COVER; };
+        prevImg.src = coverImgSrc(existing || customCoverEditCtx.fallbackUrl, customCoverEditCtx.type === 'track' ? customCoverEditCtx.id : '', customCoverEditCtx.type, customCoverEditCtx.id);
+    }
+    const resetBtn = document.getElementById('btn-cc-reset');
+    if (resetBtn) resetBtn.style.visibility = existing ? 'visible' : 'hidden';
+
+    document.getElementById('modal-custom-cover')?.classList.add('open');
+}
+
+function editPendingTrackCover() {
+    const t = state.pendingTrackForPlaylist;
+    if (!t || !t.id) return toast('Трек не выбран', true);
+    closeModal('modal-add-pl');
+    openCustomCoverModal('track', t.id, t.title, t.cover || '', false);
+}
+
+function editCurrentTrackCover() {
+    const t = getCurrentTrack();
+    if (!t || !t.id) return toast('Сначала включи любой трек', true);
+    openCustomCoverModal('track', t.id, t.title, t.cover || '', false);
+}
+
+function previewCustomCoverUrl() {
+    const val = (document.getElementById('cc-url-input')?.value || '').trim();
+    const prevImg = document.getElementById('cc-preview-img');
+    if (!prevImg) return;
+    if (!val) {
+        prevImg.src = coverImgSrc(customCoverEditCtx.fallbackUrl);
+        return;
+    }
+    prevImg.src = coverImgSrc(val);
+}
+
+async function handleCustomCoverFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const btn = document.getElementById('btn-cc-upload');
+    if (btn) { btn.disabled = true; btn.textContent = 'Загружаем...'; }
+    try {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('entity_type', customCoverEditCtx.type);
+        fd.append('entity_id', customCoverEditCtx.id);
+        const res = await fetch('/api/covers/upload', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Не удалось загрузить картинку', true);
+            return;
+        }
+        const key = `${customCoverEditCtx.type}:${customCoverEditCtx.id}`;
+        state.customCovers[key] = data.url;
+        try { localStorage.setItem('rift_custom_covers_v1', JSON.stringify(state.customCovers)); } catch (err) {}
+        closeModal('modal-custom-cover');
+        toast('Обложка обновлена ✓');
+        refreshAfterCoverChange(customCoverEditCtx.type, customCoverEditCtx.id);
+    } catch (err) {
+        toast('Ошибка загрузки картинки', true);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🖼 Загрузить с устройства'; }
+        e.target.value = '';
+    }
+}
+
+async function saveCustomCoverModal() {
+    const url = (document.getElementById('cc-url-input')?.value || '').trim();
+    if (!url) {
+        toast('Вставь ссылку или нажми «Загрузить с устройства»', true);
+        return;
+    }
+    const btn = document.getElementById('btn-cc-save');
+    if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем...'; }
+    try {
+        const res = await fetch('/api/covers/custom', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                entity_type: customCoverEditCtx.type,
+                entity_id: customCoverEditCtx.id,
+                cover_url: url,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Не удалось сохранить обложку', true);
+            return;
+        }
+        state.customCovers[data.key] = data.cover_url;
+        try { localStorage.setItem('rift_custom_covers_v1', JSON.stringify(state.customCovers)); } catch (err) {}
+        closeModal('modal-custom-cover');
+        toast('Обложка сохранена ✓');
+        refreshAfterCoverChange(customCoverEditCtx.type, customCoverEditCtx.id);
+    } catch (err) {
+        toast('Ошибка сохранения обложки', true);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Сохранить'; }
+    }
+}
+
+async function resetCustomCoverModal() {
+    try {
+        const res = await fetch('/api/covers/custom', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                entity_type: customCoverEditCtx.type,
+                entity_id: customCoverEditCtx.id,
+            }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+            delete state.customCovers[`${customCoverEditCtx.type}:${customCoverEditCtx.id}`];
+            try { localStorage.setItem('rift_custom_covers_v1', JSON.stringify(state.customCovers)); } catch (err) {}
+            closeModal('modal-custom-cover');
+            toast('Обложка сброшена к стандартной');
+            refreshAfterCoverChange(customCoverEditCtx.type, customCoverEditCtx.id);
+        }
+    } catch (err) {
+        toast('Не удалось сбросить обложку', true);
+    }
+}
+
+function refreshAfterCoverChange(etype, eid) {
+    renderSidebarPlaylists();
+    const cur = getCurrentTrack();
+    if (etype === 'track' && cur && String(cur.id) === String(eid)) {
+        const resolved = coverImgSrc(cur.cover, cur.id);
+        ['np-cover', 'fs-cover', 'stage-cover'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) { el.dataset.riftFb = ''; el.src = resolved; }
+        });
+        extractDominantColor(resolved);
+        pushPlayerStateToIsland(true);
+    }
+    if (state.view === 'home') renderHomeView();
+    else if (state.view === 'library') renderLibraryView();
+    else if (state.view === 'likes') renderLikesView();
+    else if (state.view === 'offline') paintOfflineViewDom();
+    else if (state.view === 'search') renderSearchResults();
+    else if (state.view === 'playlist' && state.activePlaylistId != null) openPlaylistView(state.activePlaylistId);
+    else if (state.view === 'album' && state.activeAlbumId) openAlbumView(state.activeAlbumId);
+    else if (state.view === 'artist' && state.activeArtistId) openArtistView(state.activeArtistId, state.activeArtistName);
+    if (state.drawerMode === 'queue') renderQueueDrawer();
 }
