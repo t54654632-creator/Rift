@@ -3381,24 +3381,6 @@ def api_library_import():
                 )
                 imported_likes += 1
 
-        for idx, al in enumerate(payload.get("liked_albums") or []):
-            if isinstance(al, dict) and al.get("id"):
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO liked_albums (id, source, title, artist, year, cover, track_count, added_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(al["id"]),
-                        str(al.get("source") or ("ym" if str(al["id"]).startswith("ym_") else "ytm")),
-                        str(al.get("title") or "Альбом")[:140],
-                        str(al.get("artist") or "")[:140],
-                        str(al.get("year") or "")[:16],
-                        str(al.get("cover") or ""),
-                        int(al.get("track_count") or 0),
-                        now - idx,
-                    ),
-                )
         for pl in payload.get("playlists") or []:
             if not isinstance(pl, dict) or not pl.get("name"):
                 continue
@@ -4082,6 +4064,24 @@ def api_wifi_transfer():
                 upsert_track(conn, t)
                 conn.execute("INSERT OR IGNORE INTO likes (track_id, added_at) VALUES (?, ?)", (str(t["id"]), now - idx))
                 imported_likes += 1
+        for idx, al in enumerate(payload.get("liked_albums") or []):
+            if isinstance(al, dict) and al.get("id"):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO liked_albums (id, source, title, artist, year, cover, track_count, added_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(al["id"]),
+                        str(al.get("source") or ("ym" if str(al["id"]).startswith("ym_") else "ytm")),
+                        str(al.get("title") or "Альбом")[:140],
+                        str(al.get("artist") or "")[:140],
+                        str(al.get("year") or "")[:16],
+                        str(al.get("cover") or ""),
+                        int(al.get("track_count") or 0),
+                        now - idx,
+                    ),
+                )
         for pl in payload.get("playlists") or []:
             if not isinstance(pl, dict) or not pl.get("name"):
                 continue

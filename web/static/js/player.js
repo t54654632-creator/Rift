@@ -994,7 +994,6 @@ window.addEventListener('keydown', (e) => {
     else if (e.key === 'Escape') {
         closeYmStage();
         closeModal('modal-eq');
-        await saveCustomTheme(true);
         closeModal('modal-settings');
         closeModal('modal-wave-tuner');
         closeModal('modal-create-pl');
@@ -2071,7 +2070,6 @@ async function addTrackToPlaylist(playlistId, track, closeAfter = true) {
         await fetchLibrary();
         if (closeAfter) {
             closeModal('modal-add-pl');
-        closeModal('modal-custom-cover');
             state.pendingTrackForPlaylist = null;
         } else {
             renderAddToPlaylistModalList();
@@ -3630,6 +3628,7 @@ async function saveSettingsTokens() {
             }
         }
 
+        await saveCustomTheme(true);
         closeModal('modal-settings');
         if (rpcEnabled) {
             toast(rpcData.connected ? 'Discord RPC подключён ✓' : (rpcData.error || 'Discord RPC сохранён — подключится при запуске Discord'));
