@@ -44,6 +44,8 @@ from config import (
     IS_ANDROID,
     UI_SETTINGS_FILE,
     WEB_TEMPLATES_DIR,
+    OFFLINE_COVERS_DIR,
+    OFFLINE_DIR,
     WIFI_ACCOUNT_FILE,
     atomic_write_json,
 )
@@ -2579,6 +2581,11 @@ def api_stream(track_id: str):
     source_url = request.args.get("url", "")
     range_header = request.headers.get("Range")
 
+    # Офлайн-приоритет: если трек скачан в отдельную папку offline_music — играем с диска без интернета!
+    offline_hit = _get_offline_file_info(track_id)
+    if offline_hit is not None:
+        return _serve_file_with_range(offline_hit[0], offline_hit[1], range_header)
+
     if force_refresh:
         hls_cache_delete(track_id)
     else:
@@ -2953,6 +2960,10 @@ def api_library():
 
         dislike_rows = conn.execute("SELECT track_id FROM dislikes ORDER BY added_at DESC").fetchall()
         pt_rows = conn.execute("SELECT playlist_id, track_id FROM playlist_tracks").fetchall()
+        try:
+            off_rows = conn.execute("SELECT track_id, file_name FROM offline_downloads").fetchall()
+        except Exception:
+            off_rows = []
 
     pl_track_map: dict[int, list[str]] = {}
     for ptr in pt_rows:
@@ -2974,6 +2985,7 @@ def api_library():
                 for r in pl_rows
             ],
             "history": [row_to_track(r) for r in hist_rows],
+            "offline_ids": [r["track_id"] for r in off_rows if r["file_name"] and os.path.exists(os.path.join(OFFLINE_DIR, r["file_name"]))],
         }
     )
 
@@ -4030,6 +4042,575 @@ def api_wifi_transfer():
     })
 
 
+
+# ==============================================================================
+# OFFLINE FOLDER MODE (SEPARATE FOLDER: offline_music/ + LOCAL COVERS + SCAN)
+# ==============================================================================
+
+_OFFLINE_AUDIO_EXTS = {
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".aac": "audio/aac",
+    ".webm": "audio/webm",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
+}
+_local_folder_lock = threading.Lock()
+_local_folder_files: dict[str, tuple[str, str]] = {}
+
+
+def _init_offline_db() -> None:
+    try:
+        os.makedirs(OFFLINE_DIR, exist_ok=True)
+        os.makedirs(OFFLINE_COVERS_DIR, exist_ok=True)
+    except OSError as exc:
+        log.warning("Не удалось создать папку offline_music: %s", exc)
+    with get_db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS offline_downloads (
+                track_id TEXT PRIMARY KEY,
+                file_name TEXT NOT NULL,
+                cover_file TEXT DEFAULT '',
+                content_type TEXT DEFAULT 'audio/mpeg',
+                size_bytes INTEGER DEFAULT 0,
+                downloaded_at REAL NOT NULL
+            )
+            """
+        )
+
+
+def _sanitize_filename(text: str, max_len: int = 48) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(text or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-")
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip(" ._-")
+    return cleaned or "track"
+
+
+def _guess_ext_from_mime(ctype: str, fallback: str = "mp3") -> str:
+    ct = (ctype or "").split(";")[0].strip().lower()
+    mapping = {
+        "audio/mpeg": "mp3",
+        "audio/mp3": "mp3",
+        "audio/mp4": "m4a",
+        "audio/x-m4a": "m4a",
+        "audio/aac": "m4a",
+        "audio/webm": "webm",
+        "audio/ogg": "ogg",
+        "audio/opus": "opus",
+        "audio/flac": "flac",
+        "audio/wav": "wav",
+        "audio/x-wav": "wav",
+    }
+    return mapping.get(ct, fallback or "mp3")
+
+
+def _serve_file_with_range(file_path: str, content_type: str, range_header: str | None) -> Response:
+    try:
+        total = os.path.getsize(file_path)
+    except OSError:
+        return Response(status=404)
+
+    start = 0
+    end = max(0, total - 1)
+    status = 200
+    headers = {
+        "Content-Type": content_type or "audio/mpeg",
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+
+    if range_header:
+        m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if m:
+            start_s, end_s = m.group(1), m.group(2)
+            if start_s == "" and end_s != "":
+                suffix = int(end_s)
+                start = max(0, total - suffix)
+                end = total - 1
+            else:
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else total - 1
+            if total == 0 or start >= total or start > end:
+                return Response(status=416, headers={"Content-Range": f"bytes */{total}"})
+            end = min(end, total - 1)
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+
+    length = (end - start + 1) if total > 0 else 0
+    headers["Content-Length"] = str(length)
+
+    def _stream_chunks():
+        with open(file_path, "rb") as fh:
+            fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return Response(stream_with_context(_stream_chunks()), status=status, headers=headers)
+
+
+def _get_offline_file_info(track_id: str) -> tuple[str, str] | None:
+    tid = str(track_id or "").strip()
+    if not tid:
+        return None
+    if tid.startswith("local_"):
+        with _local_folder_lock:
+            hit = _local_folder_files.get(tid)
+        if hit and os.path.exists(hit[0]):
+            return hit
+        # Пересканируем папку на случай если локальный трек запросили после перезапуска
+        _scan_offline_folder_tracks()
+        with _local_folder_lock:
+            hit = _local_folder_files.get(tid)
+        if hit and os.path.exists(hit[0]):
+            return hit
+        return None
+
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT file_name, content_type FROM offline_downloads WHERE track_id = ?",
+                (tid,),
+            ).fetchone()
+        if row and row["file_name"]:
+            full_path = os.path.join(OFFLINE_DIR, row["file_name"])
+            if os.path.isfile(full_path) and os.path.getsize(full_path) > 0:
+                return full_path, str(row["content_type"] or "audio/mpeg")
+    except Exception as exc:
+        log.debug("offline lookup error for %s: %s", tid, exc)
+    return None
+
+
+def _download_cover_offline(track_id: str, cover_url: str) -> str:
+    raw = str(cover_url or "").strip()
+    if not raw or raw.startswith("data:") or raw.startswith("/api/offline/cover/"):
+        return ""
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    os.makedirs(OFFLINE_COVERS_DIR, exist_ok=True)
+    safe_key = hashlib.sha1(track_id.encode("utf-8")).hexdigest()[:16]
+    img_headers = {
+        "User-Agent": HTTP_SESSION.headers.get("User-Agent", "Mozilla/5.0"),
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "",
+        "Cookie": "SOCS=CAI",
+    }
+    for cand in _build_image_fallback_urls(raw, track_id):
+        try:
+            r = HTTP_SESSION.get(cand, headers=img_headers, timeout=(4, 7), allow_redirects=True)
+            ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 200:
+                ext = "png" if "png" in ctype else ("webp" if "webp" in ctype else "jpg")
+                fname = f"{safe_key}.{ext}"
+                fpath = os.path.join(OFFLINE_COVERS_DIR, fname)
+                tmp = fpath + ".part"
+                with open(tmp, "wb") as f:
+                    f.write(r.content)
+                os.replace(tmp, fpath)
+                return fname
+        except Exception:
+            continue
+    return ""
+
+
+def _download_track_to_offline(track: dict) -> dict:
+    tid = str(track.get("id") or "").strip()
+    if not tid:
+        raise ValueError("Не указан ID трека")
+    if track.get("source") == "radio":
+        raise ValueError("Прямой эфир радио нельзя скачать в офлайн")
+
+    os.makedirs(OFFLINE_DIR, exist_ok=True)
+    os.makedirs(OFFLINE_COVERS_DIR, exist_ok=True)
+
+    lock = get_hls_track_lock(f"offline_dl:{tid}")
+    with lock:
+        with get_db() as conn:
+            upsert_track(conn, track)
+            existing = conn.execute(
+                "SELECT file_name, cover_file, content_type, size_bytes FROM offline_downloads WHERE track_id = ?",
+                (tid,),
+            ).fetchone()
+        if existing and existing["file_name"]:
+            existing_path = os.path.join(OFFLINE_DIR, existing["file_name"])
+            if os.path.isfile(existing_path) and os.path.getsize(existing_path) > 0:
+                return {
+                    "ok": True,
+                    "already": True,
+                    "track_id": tid,
+                    "file_name": existing["file_name"],
+                    "size_bytes": os.path.getsize(existing_path),
+                    "cover": f"/api/offline/cover/{existing['cover_file']}" if existing["cover_file"] else (track.get("cover") or ""),
+                }
+
+        source_url = str(track.get("webpage_url") or "")
+        safe_artist = _sanitize_filename(track.get("artist") or "Unknown", 36)
+        safe_title = _sanitize_filename(track.get("title") or tid, 48)
+        short_hash = hashlib.sha1(tid.encode("utf-8")).hexdigest()[:8]
+
+        audio_bytes: bytes | None = None
+        ctype = "audio/mpeg"
+        ext = "mp3"
+
+        # 1. Быстрый путь: трек уже целиком в оперативном/дисковом кэше Rift
+        cached = hls_cache_get(tid)
+        if cached is not None and cached[0]:
+            audio_bytes, ctype = cached[0], cached[1]
+            ext = _guess_ext_from_mime(ctype, "mp3")
+
+        file_name = f"{safe_artist} - {safe_title} [{short_hash}].{ext}"
+        final_path = os.path.join(OFFLINE_DIR, file_name)
+        tmp_path = final_path + ".part"
+
+        if audio_bytes is not None:
+            with open(tmp_path, "wb") as f:
+                f.write(audio_bytes)
+            os.replace(tmp_path, final_path)
+        else:
+            meta = extract_stream_info(tid, force_refresh=False, source_url=source_url)
+            if meta.get("is_cached_bytes"):
+                c2 = hls_cache_get(tid)
+                if c2 and c2[0]:
+                    ctype = c2[1]
+                    ext = _guess_ext_from_mime(ctype, meta.get("ext") or "mp3")
+                    file_name = f"{safe_artist} - {safe_title} [{short_hash}].{ext}"
+                    final_path = os.path.join(OFFLINE_DIR, file_name)
+                    tmp_path = final_path + ".part"
+                    with open(tmp_path, "wb") as f:
+                        f.write(c2[0])
+                    os.replace(tmp_path, final_path)
+                else:
+                    raise RuntimeError("Не удалось получить байты трека")
+            elif meta.get("is_hls"):
+                meta, init_url, segments = fetch_hls_manifest_and_segments(tid, meta, False, source_url)
+                assembled, ctype = assemble_hls_audio(tid, meta, init_url, segments)
+                ext = _guess_ext_from_mime(ctype, meta.get("ext") or "mp3")
+                file_name = f"{safe_artist} - {safe_title} [{short_hash}].{ext}"
+                final_path = os.path.join(OFFLINE_DIR, file_name)
+                tmp_path = final_path + ".part"
+                with open(tmp_path, "wb") as f:
+                    f.write(assembled)
+                os.replace(tmp_path, final_path)
+            else:
+                is_ytm = not tid.startswith(("ym_", "sc_"))
+                tried_profiles: set[str] = set()
+                max_attempts = 4 if is_ytm else 2
+                downloaded_ok = False
+                last_err = "Не удалось скачать поток"
+
+                for attempt in range(max_attempts):
+                    hdrs = dict(meta.get("headers") or {})
+                    if "User-Agent" not in hdrs:
+                        hdrs["User-Agent"] = HTTP_SESSION.headers["User-Agent"]
+                    try:
+                        with HTTP_SESSION.get(meta["url"], headers=hdrs, stream=True, timeout=(10, 45)) as r:
+                            if r.status_code < 400:
+                                ctype = r.headers.get("Content-Type") or meta.get("content_type") or "audio/mpeg"
+                                ext = _guess_ext_from_mime(ctype, meta.get("ext") or "mp3")
+                                file_name = f"{safe_artist} - {safe_title} [{short_hash}].{ext}"
+                                final_path = os.path.join(OFFLINE_DIR, file_name)
+                                tmp_path = final_path + ".part"
+                                written = 0
+                                with open(tmp_path, "wb") as out_f:
+                                    for ch in r.iter_content(chunk_size=131072):
+                                        if ch:
+                                            out_f.write(ch)
+                                            written += len(ch)
+                                if written > 1024:
+                                    os.replace(tmp_path, final_path)
+                                    downloaded_ok = True
+                                    break
+                                last_err = "Пустой аудиофайл"
+                            else:
+                                code = r.status_code
+                                prof = str(meta.get("yt_profile") or "")
+                                last_err = f"Источник вернул HTTP {code}"
+                                if code in (403, 410) and attempt + 1 < max_attempts:
+                                    if prof:
+                                        tried_profiles.add(prof)
+                                    cache_delete(_stream_cache, tid)
+                                    meta = extract_stream_info(
+                                        tid,
+                                        force_refresh=True,
+                                        source_url=source_url,
+                                        exclude_profiles=tried_profiles if is_ytm else None,
+                                    )
+                                    continue
+                                break
+                    except Exception as exc:
+                        last_err = str(exc)
+                        break
+
+                if not downloaded_ok:
+                    try:
+                        if os.path.exists(tmp_path):
+                            os.remove(tmp_path)
+                    except OSError:
+                        pass
+                    raise RuntimeError(last_err)
+
+        size_bytes = os.path.getsize(final_path)
+        cover_file = _download_cover_offline(tid, str(track.get("cover") or ""))
+        now = time.time()
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO offline_downloads (track_id, file_name, cover_file, content_type, size_bytes, downloaded_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(track_id) DO UPDATE SET
+                    file_name = excluded.file_name,
+                    cover_file = CASE WHEN excluded.cover_file != '' THEN excluded.cover_file ELSE offline_downloads.cover_file END,
+                    content_type = excluded.content_type,
+                    size_bytes = excluded.size_bytes,
+                    downloaded_at = excluded.downloaded_at
+                """,
+                (tid, file_name, cover_file, ctype, size_bytes, now),
+            )
+
+        return {
+            "ok": True,
+            "already": False,
+            "track_id": tid,
+            "file_name": file_name,
+            "size_bytes": size_bytes,
+            "cover": f"/api/offline/cover/{cover_file}" if cover_file else (track.get("cover") or ""),
+        }
+
+
+def _scan_offline_folder_tracks() -> tuple[list[dict], int]:
+    os.makedirs(OFFLINE_DIR, exist_ok=True)
+    tracks: list[dict] = []
+    known_files: set[str] = set()
+    stale_ids: list[str] = []
+    total_bytes = 0
+
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT od.track_id, od.file_name, od.cover_file, od.content_type, od.size_bytes, od.downloaded_at,
+                   t.source, t.title, t.artist, t.album, t.duration, t.cover, t.webpage_url, t.artist_id, t.album_id
+            FROM offline_downloads od
+            LEFT JOIN tracks t ON t.id = od.track_id
+            ORDER BY od.downloaded_at DESC
+            """
+        ).fetchall()
+
+        for r in rows:
+            fname = str(r["file_name"] or "")
+            fpath = os.path.join(OFFLINE_DIR, fname) if fname else ""
+            if not fname or not os.path.isfile(fpath):
+                stale_ids.append(str(r["track_id"]))
+                continue
+            known_files.add(fname)
+            fsize = os.path.getsize(fpath)
+            total_bytes += fsize
+            cover_file = str(r["cover_file"] or "")
+            if cover_file and os.path.isfile(os.path.join(OFFLINE_COVERS_DIR, cover_file)):
+                cov_url = f"/api/offline/cover/{urllib.parse.quote(cover_file)}"
+            else:
+                cov_url = str(r["cover"] or "")
+            tracks.append({
+                "id": str(r["track_id"]),
+                "source": str(r["source"] or "ytm"),
+                "title": str(r["title"] or os.path.splitext(fname)[0]),
+                "artist": str(r["artist"] or "Неизвестный исполнитель"),
+                "album": str(r["album"] or ""),
+                "duration": int(r["duration"] or 0),
+                "cover": cov_url,
+                "webpage_url": str(r["webpage_url"] or ""),
+                "artist_id": str(r["artist_id"] or ""),
+                "album_id": str(r["album_id"] or ""),
+                "offline": True,
+                "file_name": fname,
+                "size_bytes": fsize,
+                "downloaded_at": float(r["downloaded_at"] or 0.0),
+            })
+
+        if stale_ids:
+            for sid in stale_ids:
+                conn.execute("DELETE FROM offline_downloads WHERE track_id = ?", (sid,))
+
+    # Также подхватываем локальные аудиофайлы, которые пользователь сам закинул в папку offline_music/
+    scanned_local: dict[str, tuple[str, str]] = {}
+    try:
+        entries = sorted(os.listdir(OFFLINE_DIR))
+    except OSError:
+        entries = []
+
+    for fn in entries:
+        if fn in known_files or fn.startswith(".") or fn.endswith(".part"):
+            continue
+        full = os.path.join(OFFLINE_DIR, fn)
+        if not os.path.isfile(full):
+            continue
+        ext = os.path.splitext(fn)[1].lower()
+        if ext not in _OFFLINE_AUDIO_EXTS:
+            continue
+        lid = "local_" + hashlib.sha1(fn.encode("utf-8")).hexdigest()[:12]
+        ctype = _OFFLINE_AUDIO_EXTS[ext]
+        scanned_local[lid] = (full, ctype)
+        fsize = os.path.getsize(full)
+        total_bytes += fsize
+        stem = os.path.splitext(fn)[0]
+        if " - " in stem:
+            art, ttl = stem.split(" - ", 1)
+        else:
+            art, ttl = "Локальный файл", stem
+        tracks.append({
+            "id": lid,
+            "source": "local",
+            "title": ttl.strip() or stem,
+            "artist": art.strip() or "Локальный файл",
+            "album": "Офлайн-папка",
+            "duration": 0,
+            "cover": "",
+            "webpage_url": "",
+            "artist_id": "",
+            "album_id": "",
+            "offline": True,
+            "file_name": fn,
+            "size_bytes": fsize,
+            "downloaded_at": os.path.getmtime(full),
+        })
+
+    with _local_folder_lock:
+        _local_folder_files.clear()
+        _local_folder_files.update(scanned_local)
+
+    return tracks, total_bytes
+
+
+@app.route("/api/offline/list")
+def api_offline_list():
+    tracks, total_bytes = _scan_offline_folder_tracks()
+    return jsonify({
+        "ok": True,
+        "tracks": tracks,
+        "ids": [t["id"] for t in tracks],
+        "count": len(tracks),
+        "total_bytes": total_bytes,
+        "folder": OFFLINE_DIR,
+        "can_open_folder": bool(sys.platform == "win32" and not IS_ANDROID),
+    })
+
+
+@app.route("/api/offline/download", methods=["POST"])
+def api_offline_download():
+    data = request.get_json(silent=True) or {}
+    track = data.get("track") or data
+    try:
+        res = _download_track_to_offline(track)
+        return jsonify(res)
+    except Exception as exc:
+        log.warning("Ошибка скачивания трека в офлайн (%s): %s", track.get("id"), exc)
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
+
+@app.route("/api/offline/<track_id>", methods=["DELETE"])
+def api_offline_delete(track_id: str):
+    tid = str(track_id or "").strip()
+    if not tid:
+        return jsonify({"ok": False, "error": "Нет ID трека"}), 400
+
+    if tid.startswith("local_"):
+        hit = _get_offline_file_info(tid)
+        if hit and os.path.isfile(hit[0]):
+            try:
+                os.remove(hit[0])
+            except OSError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 500
+        with _local_folder_lock:
+            _local_folder_files.pop(tid, None)
+        return jsonify({"ok": True, "deleted": True})
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT file_name, cover_file FROM offline_downloads WHERE track_id = ?",
+            (tid,),
+        ).fetchone()
+        conn.execute("DELETE FROM offline_downloads WHERE track_id = ?", (tid,))
+
+    if row:
+        for base_d, fn in ((OFFLINE_DIR, row["file_name"]), (OFFLINE_COVERS_DIR, row["cover_file"])):
+            if fn:
+                fp = os.path.join(base_d, fn)
+                try:
+                    if os.path.isfile(fp):
+                        os.remove(fp)
+                except OSError:
+                    pass
+    return jsonify({"ok": True, "deleted": True})
+
+
+@app.route("/api/offline/clear", methods=["POST"])
+def api_offline_clear():
+    with get_db() as conn:
+        rows = conn.execute("SELECT file_name, cover_file FROM offline_downloads").fetchall()
+        conn.execute("DELETE FROM offline_downloads")
+    removed = 0
+    for r in rows:
+        for base_d, fn in ((OFFLINE_DIR, r["file_name"]), (OFFLINE_COVERS_DIR, r["cover_file"])):
+            if fn:
+                fp = os.path.join(base_d, fn)
+                try:
+                    if os.path.isfile(fp):
+                        os.remove(fp)
+                        if base_d == OFFLINE_DIR:
+                            removed += 1
+                except OSError:
+                    pass
+    return jsonify({"ok": True, "removed": removed})
+
+
+@app.route("/api/offline/open_folder", methods=["POST"])
+def api_offline_open_folder():
+    os.makedirs(OFFLINE_DIR, exist_ok=True)
+    if sys.platform == "win32" and not IS_ANDROID:
+        try:
+            os.startfile(OFFLINE_DIR)
+            return jsonify({"ok": True, "folder": OFFLINE_DIR})
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 500
+    return jsonify({"ok": False, "error": f"Папка офлайн-музыки: {OFFLINE_DIR}", "folder": OFFLINE_DIR}), 400
+
+
+@app.route("/api/offline/cover/<path:filename>")
+def api_offline_cover(filename: str):
+    safe = os.path.basename(filename)
+    if not safe or safe != filename:
+        return Response(status=400)
+    fpath = os.path.join(OFFLINE_COVERS_DIR, safe)
+    if not os.path.isfile(fpath):
+        return Response(status=404)
+    ext = os.path.splitext(safe)[1].lower()
+    ctype = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+    with open(fpath, "rb") as f:
+        data = f.read()
+    return Response(data, status=200, headers={"Content-Type": ctype, "Cache-Control": "public, max-age=604800"})
+
+
+@app.route("/api/offline/file/<track_id>")
+def api_offline_file_download(track_id: str):
+    hit = _get_offline_file_info(track_id)
+    if hit is None:
+        return jsonify({"error": "Трек не скачан"}), 404
+    fpath, ctype = hit
+    fname = os.path.basename(fpath)
+    resp = _serve_file_with_range(fpath, ctype, request.headers.get("Range"))
+    resp.headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{urllib.parse.quote(fname)}"
+    return resp
+
+
 # WEB UI ROUTES (SEPARATE TEMPLATES & STATIC ASSETS)
 # ==============================================================================
 
@@ -4055,6 +4636,7 @@ def index():
 
 
 init_db()
+_init_offline_db()
 _boot_ui = _load_ui_settings()
 _player_live_state["theme"] = _boot_ui["theme"]
 _player_live_state["preset"] = _boot_ui["preset"]

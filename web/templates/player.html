@@ -36,7 +36,7 @@
             </div>
             <div>
                 <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
-                <div class="brand-tag">v8.2.5</div>
+                <div class="brand-tag">v8.2.6</div>
             </div>
         </div>
 
@@ -52,6 +52,11 @@
             <button class="nav-item" id="nav-library" onclick="navigate('library')">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
                 Медиатека
+            </button>
+            <button class="nav-item offline-item" id="nav-offline" onclick="navigate('offline')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="M9.5 14.5L12 17l2.5-2.5"/></svg>
+                <span>Офлайн</span>
+                <span class="nav-count-badge" id="nav-offline-cnt" style="display:none;">0</span>
             </button>
             <button class="nav-item ym-item" onclick="openWaveTunerModal()">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
@@ -190,6 +195,9 @@
         <button class="tr-act-btn" id="btn-np-add-pl" title="Добавить в плейлист" onclick="event.stopPropagation(); openAddToPlaylistModal(getCurrentTrack())">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
+        <button class="tr-act-btn tr-dl-btn" id="btn-np-dl" title="Скачать в офлайн-папку" onclick="event.stopPropagation(); toggleCurrentOffline()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </button>
     </div>
 
     <div class="mobile-mini-ctrls">
@@ -268,6 +276,10 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         Медиатека
     </button>
+    <button class="m-nav-btn" id="mnav-offline" onclick="navigate('offline')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="M9.5 14.5L12 17l2.5-2.5"/></svg>
+        Офлайн
+    </button>
 </nav>
 
 <div class="fs-player" id="fs-player">
@@ -295,6 +307,9 @@
             </button>
             <button class="tr-act-btn" id="btn-fs-like" onclick="toggleCurrentLike()" title="Лайк">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </button>
+            <button class="tr-act-btn tr-dl-btn" id="btn-fs-dl" onclick="toggleCurrentOffline()" title="Скачать в офлайн-папку">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             </button>
         </div>
     </div>
@@ -437,6 +452,9 @@
                     </button>
                     <button class="tr-act-btn" id="btn-stage-add-pl" onclick="openAddToPlaylistModal(getCurrentTrack())" title="Добавить в плейлист">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                    <button class="tr-act-btn tr-dl-btn" id="btn-stage-dl" onclick="toggleCurrentOffline()" title="Скачать в офлайн-папку">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     </button>
                 </div>
             </div>

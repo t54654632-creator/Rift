@@ -11,7 +11,7 @@ function coverImgSrc(url, trackId = '') {
         }
         return DEFAULT_COVER;
     }
-    if (u.startsWith('data:') || u.startsWith('/api/img_proxy')) return u;
+    if (u.startsWith('data:') || u.startsWith('/api/img_proxy') || u.startsWith('/api/offline/cover/')) return u;
     if (/^https?:\/\/([^/]*\.)?(googleusercontent\.com|ggpht\.com|ytimg\.com|gstatic\.com|youtube\.com)(\/|$)/i.test(u)) {
         return `/api/img_proxy?url=${encodeURIComponent(u)}${tid ? '&tid=' + encodeURIComponent(tid) : ''}`;
     }
@@ -86,6 +86,10 @@ const state = {
     library: { likes: [], playlists: [], history: [] },
     likedSet: new Set(),
     dislikedSet: new Set(),
+    offlineSet: new Set(),
+    offlineDownloadingSet: new Set(),
+    offlineData: { tracks: [], count: 0, total_bytes: 0, folder: '', can_open_folder: false },
+    offlineBatch: { active: false, done: 0, total: 0, failed: 0, label: '', cancel: false },
     dynamicRgb: '0, 245, 212',
     queue: [],
     currentIndex: -1,
@@ -385,7 +389,7 @@ function buildStreamUrl(track, refresh = false) {
 }
 
 function sendTasteSignal(track, eventType) {
-    if (!track || !track.id || track.source === 'radio') return;
+    if (!track || !track.id || track.source === 'radio' || track.source === 'local') return;
     fetch('/api/taste/signal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -571,12 +575,16 @@ async function playIndex(idx, isRetry = false) {
         const bm = badgeMeta(track.source);
         sp.textContent = `RIFT · ${bm.text} · LIVE LYRICS`;
     }
-    document.getElementById('np-status').textContent = isRetry
-        ? 'Повторное подключение...'
-        : (track.source === 'ym' ? 'Яндекс Музыка · Загрузка 320 кбит/с...' : (track.source === 'sc' ? 'SoundCloud · Загрузка потока...' : 'Подключаем поток...'));
+    const isOffNow = isTrackOffline(track.id);
+    document.getElementById('np-status').textContent = isOffNow
+        ? 'Офлайн · Локальный файл'
+        : (isRetry
+            ? 'Повторное подключение...'
+            : (track.source === 'ym' ? 'Яндекс Музыка · Загрузка 320 кбит/с...' : (track.source === 'sc' ? 'SoundCloud · Загрузка потока...' : 'Подключаем поток...')));
 
     updateTimeLabels(0, track.duration || 0);
     updateLikeIcons();
+    updateCurrentOfflineIcon();
     extractDominantColor(track.cover);
     highlightActiveTrackRows();
 
@@ -631,7 +639,7 @@ async function prefetchNextTrack() {
     _prefetchTimer = setTimeout(() => {
         if (state.currentIndex !== curIdx) return;
         const next = state.queue[curIdx + 1];
-        if (!next || next.source === 'radio') return;
+        if (!next || next.source === 'radio' || next.source === 'local' || isTrackOffline(next.id)) return;
         const params = new URLSearchParams();
         if (next.source === 'sc' && next.webpage_url) {
             params.set('url', next.webpage_url);
@@ -683,7 +691,9 @@ audio.addEventListener('playing', () => {
     if (!t) return;
     const st = document.getElementById('np-status');
     const waveSuffix = state.activeWave?.label ? ` · ${state.activeWave.label}` : '';
-    if (t.source === 'ym') st.textContent = `Яндекс Музыка · 320k${waveSuffix}`;
+    if (t.source === 'local') st.textContent = 'Офлайн-папка · Локальный файл';
+    else if (isTrackOffline(t.id)) st.textContent = `Офлайн · ${badgeMeta(t.source).text}${waveSuffix}`;
+    else if (t.source === 'ym') st.textContent = `Яндекс Музыка · 320k${waveSuffix}`;
     else if (t.source === 'sc') st.textContent = `SoundCloud${waveSuffix}`;
     else st.textContent = `YouTube Music${waveSuffix}`;
 });
@@ -1467,7 +1477,7 @@ async function openYmLikesView(reset = true) {
                     <h1 class="detail-title">Любимые ЯМ</h1>
                     <div class="detail-sub">Загружено ${state.ymLikesTracks.length}${data.total ? ' из ' + data.total : ''} треков</div>
                     <div class="detail-actions">
-                        ${state.ymLikesTracks.length ? `<button class="btn-primary ym" onclick="playFromCurrentView(0)">▶ Слушать</button>` : ''}
+                        ${state.ymLikesTracks.length ? `<button class="btn-primary ym" onclick="playFromCurrentView(0)">▶ Слушать</button><button class="btn-ghost" onclick="downloadCurrentViewOffline('Любимые ЯМ')">⬇ Скачать всё</button>` : ''}
                         <button class="btn-ghost" onclick="launchYmWave()">Моя волна</button>
                     </div>
                 </div>
@@ -1535,7 +1545,7 @@ async function openYmPlaylistDetail(kind, title, reset = true) {
                     <h1 class="detail-title">${esc(data.title || title)}</h1>
                     <div class="detail-sub">${state.ymPlTracks.length}${data.total ? ' из ' + data.total : ''} треков</div>
                     <div class="detail-actions">
-                        ${state.ymPlTracks.length ? `<button class="btn-primary ym" onclick="playFromCurrentView(0)">▶ Слушать</button>` : ''}
+                        ${state.ymPlTracks.length ? `<button class="btn-primary ym" onclick="playFromCurrentView(0)">▶ Слушать</button><button class="btn-ghost" onclick="downloadCurrentViewOffline('${esc(data.title || title)}')">⬇ Скачать всё</button>` : ''}
                         <button class="btn-ghost" onclick="openYmPlaylistsView()">← Все плейлисты ЯМ</button>
                     </div>
                 </div>
@@ -1673,6 +1683,10 @@ async function fetchLibrary() {
         state.library = data;
         state.likedSet = new Set((data.likes || []).map(t => t.id));
         state.dislikedSet = new Set(data.dislikes || []);
+        if (Array.isArray(data.offline_ids)) {
+            state.offlineSet = new Set(data.offline_ids);
+            updateOfflineCountBadges();
+        }
         state.playlistTrackMap = {};
         for (const pl of data.playlists || []) {
             state.playlistTrackMap[pl.id] = new Set(pl.track_ids || []);
@@ -2074,7 +2088,7 @@ async function importLibraryFile(e) {
 function closeModal(id) { document.getElementById(id).classList.remove('open'); if (id === 'modal-eq') { applyEqToNodes(); if (!state.stageOpen) stopVisualizerLoop(); } }
 
 function setActiveNav(key) {
-    ['home', 'search', 'library', 'ym-likes', 'ym-chart', 'ym-playlists'].forEach(k => {
+    ['home', 'search', 'library', 'offline', 'ym-likes', 'ym-chart', 'ym-playlists'].forEach(k => {
         document.getElementById(`nav-${k}`)?.classList.toggle('active', k === key);
         document.getElementById(`mnav-${k}`)?.classList.toggle('active', k === key);
     });
@@ -2088,12 +2102,14 @@ function navigate(view) {
     if (view === 'home') renderHomeView();
     else if (view === 'search') renderSearchView();
     else if (view === 'library') renderLibraryView();
+    else if (view === 'offline') renderOfflineView();
     else if (view === 'likes') renderLikesView();
 }
 
 function badgeMeta(source) {
     if (source === 'ym') return { cls: 'ym', text: 'ЯМ' };
     if (source === 'sc') return { cls: 'sc', text: 'SC' };
+    if (source === 'local') return { cls: 'local', text: 'ФАЙЛ' };
     return { cls: 'ytm', text: 'YTM' };
 }
 
@@ -2107,7 +2123,10 @@ function renderTrackListHtml(tracks, opts = {}) {
     return `<div class="track-list">${tracks.map((t, i) => {
         const active = cur && cur.id === t.id;
         const liked = state.likedSet.has(t.id);
+        const downloaded = isTrackOffline(t.id);
+        const downloading = state.offlineDownloadingSet.has(t.id);
         const bm = badgeMeta(t.source);
+        const sizeLabel = (opts.offlineView && t.size_bytes) ? ` · ${fmtBytes(t.size_bytes)}` : '';
         return `
             <div class="track-row ${active ? 'active' : ''} src-${bm.cls}" data-tid="${esc(t.id)}" onclick="playFromList('${listKey}', ${i})">
                 <div class="tr-idx tabular">${i + 1}</div>
@@ -2119,7 +2138,8 @@ function renderTrackListHtml(tracks, opts = {}) {
                     <div class="tr-title">${esc(t.title)}</div>
                     <div class="tr-sub">
                         <span class="src-badge ${bm.cls}">${bm.text}</span>
-                        <span class="tr-artist-link" title="Открыть исполнителя" onclick="event.stopPropagation(); openArtistFromTrack('${esc(t.artist_id || '')}', '${esc(t.artist)}')">${esc(t.artist)}</span>${t.album ? `<span> · ${esc(t.album)}</span>` : ''}
+                        ${downloaded ? '<span class="offline-dot" title="Сохранено в офлайн-папке"></span>' : ''}
+                        <span class="tr-artist-link" title="Открыть исполнителя" onclick="event.stopPropagation(); openArtistFromTrack('${esc(t.artist_id || '')}', '${esc(t.artist)}')">${esc(t.artist)}</span>${t.album ? `<span> · ${esc(t.album)}</span>` : ''}${sizeLabel ? `<span>${esc(sizeLabel)}</span>` : ''}
                     </div>
                 </div>
                 <button class="tr-act-btn wave-btn" title="Моя волна по этой песне" onclick="event.stopPropagation(); launchWaveByTrack(getTrackFromList('${listKey}', ${i}))">
@@ -2127,6 +2147,9 @@ function renderTrackListHtml(tracks, opts = {}) {
                 </button>
                 <button class="tr-act-btn wave-btn" title="Моя волна по исполнителю ${esc(t.artist)}" onclick="event.stopPropagation(); { const _t = getTrackFromList('${listKey}', ${i}); if (_t) launchWaveByArtist(_t.artist, _t.artist_id || ''); }">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                </button>
+                <button class="tr-act-btn tr-dl-btn ${downloaded ? 'downloaded' : ''} ${downloading ? 'downloading' : ''}" title="${downloaded ? 'Удалить из офлайн-папки' : 'Скачать в офлайн-папку'}" onclick="event.stopPropagation(); toggleTrackOffline(getTrackFromList('${listKey}', ${i}))">
+                    ${downloaded ? offlineIconCheckSvg(15) : offlineIconDownSvg(15)}
                 </button>
                 <button class="tr-act-btn tr-dislike-btn ${state.dislikedSet.has(t.id) ? 'disliked' : ''}" title="Дизлайк" onclick="event.stopPropagation(); toggleDislikeTrack(getTrackFromList('${listKey}', ${i}), this)">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="${state.dislikedSet.has(t.id) ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
@@ -2642,7 +2665,7 @@ async function openAlbumView(albumId) {
                         <span class="tr-artist-link" onclick="openArtistFromTrack('${esc(data.artist_id || '')}', '${esc(data.artist)}')">${esc(data.artist)}</span>${data.year ? ' · ' + esc(data.year) : ''} · ${data.track_count} треков
                     </div>
                     <div class="detail-actions">
-                        <button class="btn-primary ${isYm ? 'ym' : ''}" onclick="playFromCurrentView(0)">▶ Слушать</button>
+                        <button class="btn-primary ${isYm ? 'ym' : ''}" onclick="playFromCurrentView(0)">▶ Слушать</button><button class="btn-ghost" onclick="downloadCurrentViewOffline('${esc(data.title)}')">⬇ Скачать альбом</button>
                     </div>
                 </div>
             </div>
@@ -2682,6 +2705,13 @@ function renderLibraryView() {
                     <div class="media-card-sub">Яндекс Музыка</div>
                 </div>
             ` : ''}
+            <div class="media-card" onclick="navigate('offline')">
+                <div class="media-card-img-wrap" style="background:linear-gradient(135deg,#00f5d4,#0ea5e9,#4f46e5);display:flex;align-items:center;justify-content:center;color:#070910;">
+                    <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="M9.5 14.5L12 17l2.5-2.5"/></svg>
+                </div>
+                <div class="media-card-title">Офлайн-папка</div>
+                <div class="media-card-sub">${state.offlineSet.size} треков без интернета</div>
+            </div>
             <div class="media-card" onclick="navigate('likes')">
                 <div class="media-card-img-wrap" style="background:linear-gradient(135deg,#4f46e5,#1ed760);display:flex;align-items:center;justify-content:center;">
                     <svg width="52" height="52" viewBox="0 0 24 24" fill="#fff"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
@@ -2713,7 +2743,7 @@ function renderLikesView() {
                 <div class="detail-type">Локальная коллекция</div>
                 <h1 class="detail-title">Любимые Rift</h1>
                 <div class="detail-sub">${likes.length} треков</div>
-                <div class="detail-actions">${likes.length ? `<button class="btn-primary" onclick="playFromCurrentView(0)">▶ Слушать</button>` : ''}</div>
+                <div class="detail-actions">${likes.length ? `<button class="btn-primary" onclick="playFromCurrentView(0)">▶ Слушать</button><button class="btn-ghost" onclick="downloadCurrentViewOffline('Любимые Rift')">⬇ Скачать всё</button>` : ''}</div>
             </div>
         </div>
         ${renderTrackListHtml(likes, { emptyText: 'Нажмите на сердце рядом с любым треком.' })}
@@ -2739,7 +2769,7 @@ async function openPlaylistView(playlistId) {
                     <h1 class="detail-title">${esc(pl.name)}</h1>
                     <div class="detail-sub">${esc(pl.description || '')}${pl.description ? ' · ' : ''}${pl.tracks.length} треков</div>
                     <div class="detail-actions">
-                        ${pl.tracks.length ? `<button class="btn-primary" onclick="playFromCurrentView(0)">▶ Слушать</button>` : ''}
+                        ${pl.tracks.length ? `<button class="btn-primary" onclick="playFromCurrentView(0)">▶ Слушать</button><button class="btn-ghost" onclick="downloadCurrentViewOffline('${esc(pl.name)}')">⬇ Скачать всё</button>` : ''}
                         <button class="btn-ghost danger" onclick="deletePlaylist(${pl.id})">Удалить</button>
                     </div>
                 </div>
@@ -3765,7 +3795,7 @@ applyPerformancePreset(currentPerfPreset, false, false);
 initFallbackBanner();
 
 (async function init() {
-    await Promise.all([syncUiSettingsFromServer(), checkYmStatus(), fetchLibrary()]);
+    await Promise.all([syncUiSettingsFromServer(), checkYmStatus(), fetchLibrary(), fetchOfflineList(false)]);
     renderHomeView();
 })();
 
@@ -4137,4 +4167,340 @@ async function submitImportPlaylistUrl() {
     } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Импортировать'; }
     }
+}
+
+
+// ==============================================================================
+// v8.2.6 — OFFLINE FOLDER MODE (SEPARATE FOLDER: offline_music/)
+// ==============================================================================
+
+function offlineIconDownSvg(sz = 16) {
+    return `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+}
+
+function offlineIconCheckSvg(sz = 16) {
+    return `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`;
+}
+
+function fmtBytes(bytes) {
+    const b = Number(bytes || 0);
+    if (b < 1024) return `${b} Б`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} КБ`;
+    if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} МБ`;
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} ГБ`;
+}
+
+function isTrackOffline(trackId) {
+    if (!trackId) return false;
+    return state.offlineSet.has(String(trackId));
+}
+
+function updateOfflineCountBadges() {
+    const cnt = state.offlineSet.size;
+    const badge = document.getElementById('nav-offline-cnt');
+    if (badge) {
+        badge.textContent = String(cnt);
+        badge.style.display = cnt > 0 ? 'inline-block' : 'none';
+    }
+}
+
+function updateCurrentOfflineIcon() {
+    const cur = getCurrentTrack();
+    const downloaded = Boolean(cur && isTrackOffline(cur.id));
+    const downloading = Boolean(cur && state.offlineDownloadingSet.has(cur.id));
+    [
+        ['btn-np-dl', 17],
+        ['btn-fs-dl', 20],
+        ['btn-stage-dl', 19],
+    ].forEach(([id, sz]) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.classList.toggle('downloaded', downloaded);
+        btn.classList.toggle('downloading', downloading);
+        btn.title = downloaded ? 'Удалить из офлайн-папки' : 'Скачать в офлайн-папку';
+        btn.innerHTML = downloaded ? offlineIconCheckSvg(sz) : offlineIconDownSvg(sz);
+    });
+}
+
+function syncTrackRowOfflineButtons(trackId) {
+    if (!trackId) return;
+    const downloaded = isTrackOffline(trackId);
+    const downloading = state.offlineDownloadingSet.has(trackId);
+    document.querySelectorAll('.track-row').forEach(row => {
+        if (row.dataset.tid !== trackId) return;
+        const btn = row.querySelector('.tr-dl-btn');
+        if (btn) {
+            btn.classList.toggle('downloaded', downloaded);
+            btn.classList.toggle('downloading', downloading);
+            btn.title = downloaded ? 'Удалить из офлайн-папки' : 'Скачать в офлайн-папку';
+            btn.innerHTML = downloaded ? offlineIconCheckSvg(15) : offlineIconDownSvg(15);
+        }
+        const sub = row.querySelector('.tr-sub');
+        if (sub) {
+            const existingDot = sub.querySelector('.offline-dot');
+            if (downloaded && !existingDot) {
+                const badge = sub.querySelector('.src-badge');
+                const dot = document.createElement('span');
+                dot.className = 'offline-dot';
+                dot.title = 'Сохранено в офлайн-папке';
+                if (badge) badge.after(dot);
+                else sub.prepend(dot);
+            } else if (!downloaded && existingDot) {
+                existingDot.remove();
+            }
+        }
+    });
+    updateCurrentOfflineIcon();
+}
+
+async function fetchOfflineList(rerenderIfActive = false) {
+    try {
+        const res = await fetch('/api/offline/list');
+        if (!res.ok) return state.offlineData;
+        const data = await res.json();
+        if (data && data.ok) {
+            state.offlineData = data;
+            state.offlineSet = new Set(data.ids || (data.tracks || []).map(t => t.id));
+            updateOfflineCountBadges();
+            updateCurrentOfflineIcon();
+            if (rerenderIfActive && state.view === 'offline') {
+                paintOfflineViewDom();
+            }
+        }
+    } catch (e) {}
+    return state.offlineData;
+}
+
+async function downloadTrackOffline(track, silent = false) {
+    if (!track || !track.id) return false;
+    const tid = String(track.id);
+    if (track.source === 'radio') {
+        if (!silent) toast('Прямой эфир радио нельзя скачать', true);
+        return false;
+    }
+    if (state.offlineDownloadingSet.has(tid)) return false;
+
+    state.offlineDownloadingSet.add(tid);
+    syncTrackRowOfflineButtons(tid);
+    if (!silent) toast(`Скачиваем в офлайн: ${track.title}...`);
+
+    try {
+        const res = await fetch('/api/offline/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ track }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            if (!silent) toast(data.error || `Не удалось скачать «${track.title}»`, true);
+            return false;
+        }
+        state.offlineSet.add(tid);
+        updateOfflineCountBadges();
+        if (!silent) {
+            const sz = data.size_bytes ? ` (${fmtBytes(data.size_bytes)})` : '';
+            toast(`Сохранено в офлайн: ${track.title}${sz}`);
+        }
+        if (state.view === 'offline') {
+            await fetchOfflineList(true);
+        }
+        return true;
+    } catch (e) {
+        if (!silent) toast(`Ошибка сети при скачивании «${track.title}»`, true);
+        return false;
+    } finally {
+        state.offlineDownloadingSet.delete(tid);
+        syncTrackRowOfflineButtons(tid);
+    }
+}
+
+async function deleteTrackOffline(trackId, title = '') {
+    if (!trackId) return;
+    const tid = String(trackId);
+    try {
+        const res = await fetch(`/api/offline/${encodeURIComponent(tid)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            toast(data.error || 'Не удалось удалить файл', true);
+            return;
+        }
+        state.offlineSet.delete(tid);
+        updateOfflineCountBadges();
+        syncTrackRowOfflineButtons(tid);
+        toast(title ? `Удалено из офлайн-папки: ${title}` : 'Удалено из офлайн-папки');
+        if (state.view === 'offline') {
+            await fetchOfflineList(true);
+        }
+    } catch (e) {
+        toast('Ошибка при удалении офлайн-файла', true);
+    }
+}
+
+async function toggleTrackOffline(track) {
+    if (!track || !track.id) return;
+    if (isTrackOffline(track.id)) {
+        if (track.source === 'local') {
+            if (!confirm(`Удалить локальный файл «${track.title}» из папки offline_music?`)) return;
+        }
+        await deleteTrackOffline(track.id, track.title);
+    } else {
+        await downloadTrackOffline(track, false);
+    }
+}
+
+function toggleCurrentOffline() {
+    const cur = getCurrentTrack();
+    if (!cur) return toast('Сначала включи любой трек', true);
+    toggleTrackOffline(cur);
+}
+
+function cancelOfflineBatch() {
+    if (state.offlineBatch.active) {
+        state.offlineBatch.cancel = true;
+        toast('Останавливаем пакетную загрузку...', true);
+    }
+}
+
+async function downloadAllTracksOffline(tracks, label = 'плейлист') {
+    const list = (tracks || []).filter(t => t && t.id && t.source !== 'radio' && !isTrackOffline(t.id));
+    if (!list.length) {
+        toast(`Все треки из «${label}» уже в офлайн-папке`);
+        return;
+    }
+    if (state.offlineBatch.active) {
+        toast('Пакетное скачивание уже идёт — дождись завершения или нажми Отмена', true);
+        return;
+    }
+    state.offlineBatch = { active: true, done: 0, total: list.length, failed: 0, label, cancel: false };
+    toast(`Скачиваем ${list.length} треков из «${label}» в офлайн-папку...`);
+    if (state.view === 'offline') paintOfflineViewDom();
+
+    for (const t of list) {
+        if (state.offlineBatch.cancel) break;
+        const ok = await downloadTrackOffline(t, true);
+        state.offlineBatch.done++;
+        if (!ok) state.offlineBatch.failed++;
+        if (state.view === 'offline') paintOfflineViewDom();
+    }
+
+    const { done, total, failed, cancel } = state.offlineBatch;
+    state.offlineBatch.active = false;
+    await fetchOfflineList(state.view === 'offline');
+    if (cancel) {
+        toast(`Скачивание остановлено: сохранено ${done - failed} из ${total}`, true);
+    } else if (failed > 0) {
+        toast(`Готово: сохранено ${done - failed} из ${total} (ошибок: ${failed})`, true);
+    } else {
+        toast(`Готово! Все ${done} треков из «${label}» сохранены в офлайн-папку`);
+    }
+}
+
+function downloadCurrentViewOffline(label = 'список') {
+    if (!state.viewTrackList || !state.viewTrackList.length) {
+        toast('Нет треков для скачивания', true);
+        return;
+    }
+    downloadAllTracksOffline(state.viewTrackList.slice(), label);
+}
+
+async function clearAllOffline() {
+    if (!confirm('Удалить все скачанные треки из офлайн-папки? (Файлы, закинутые тобой вручную, не трогаем)')) return;
+    try {
+        const res = await fetch('/api/offline/clear', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+            toast(`Офлайн-папка очищена (удалено: ${data.removed || 0})`);
+            await fetchOfflineList(true);
+        }
+    } catch (e) {
+        toast('Не удалось очистить офлайн-папку', true);
+    }
+}
+
+async function openOfflineFolder() {
+    try {
+        const res = await fetch('/api/offline/open_folder', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+            toast('Открыта папка offline_music');
+        } else {
+            toast(data.error || `Папка: ${data.folder || 'offline_music'}`, true);
+        }
+    } catch (e) {
+        toast('Не удалось открыть папку', true);
+    }
+}
+
+function playOfflineShuffled() {
+    const tracks = state.offlineData.tracks || [];
+    if (!tracks.length) return;
+    const copy = tracks.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    state.autoplayWave = false;
+    playQueue(copy, 0, 'ytm');
+    toast('Офлайн-папка · перемешано (автоподбор из сети выключен)');
+}
+
+function playOfflineOrdered(idx = 0) {
+    const tracks = state.offlineData.tracks || [];
+    if (!tracks.length) return;
+    state.autoplayWave = false;
+    playQueue(tracks, idx, 'ytm');
+}
+
+function paintOfflineViewDom() {
+    const main = document.getElementById('main-content');
+    if (!main || state.view !== 'offline') return;
+    const d = state.offlineData || { tracks: [], count: 0, total_bytes: 0, folder: '', can_open_folder: false };
+    const tracks = d.tracks || [];
+    const batchHtml = state.offlineBatch.active ? `
+        <div class="offline-batch-bar">
+            <span>⬇ Скачиваем «${esc(state.offlineBatch.label)}»: <b>${state.offlineBatch.done} / ${state.offlineBatch.total}</b></span>
+            <button class="btn-ghost" style="padding:5px 12px;font-size:12px;" onclick="cancelOfflineBatch()">Отмена</button>
+        </div>
+    ` : '';
+
+    main.innerHTML = `
+        <div class="detail-hero">
+            <div class="detail-cover offline-grad">
+                <svg width="68" height="68" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="M9.5 14.5L12 17l2.5-2.5"/></svg>
+            </div>
+            <div class="detail-meta">
+                <div class="detail-type" style="color:#00f5d4;">Офлайн-режим · Отдельная папка</div>
+                <h1 class="detail-title">Офлайн-папка</h1>
+                <div class="detail-sub">${tracks.length} треков · ${fmtBytes(d.total_bytes || 0)} · играет без интернета</div>
+                <div class="detail-actions">
+                    ${tracks.length ? `<button class="btn-primary" onclick="playOfflineOrdered(0)">▶ Слушать офлайн</button>` : ''}
+                    ${tracks.length > 1 ? `<button class="btn-ghost" onclick="playOfflineShuffled()">Перемешать</button>` : ''}
+                    <button class="btn-ghost" onclick="renderOfflineView()">Обновить папку</button>
+                    ${d.can_open_folder ? `<button class="btn-ghost" onclick="openOfflineFolder()">Открыть папку</button>` : ''}
+                    ${tracks.length ? `<button class="btn-ghost danger" onclick="clearAllOffline()">Очистить</button>` : ''}
+                </div>
+            </div>
+        </div>
+        ${batchHtml}
+        <div class="offline-folder-bar">
+            <div>
+                <div style="font-weight:700;color:var(--text);margin-bottom:2px;">Отдельная папка для офлайн-музыки</div>
+                <div class="offline-folder-path">${esc(d.folder || 'offline_music')}</div>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-sub);">Можно скачивать кнопкой <b>⬇</b> у любого трека или просто кидать свои MP3/FLAC/M4A прямо в эту папку</div>
+        </div>
+        ${renderTrackListHtml(tracks, {
+            listKey: 'offline_folder',
+            offlineView: true,
+            emptyText: 'В офлайн-папке пока пусто. Нажми кнопку ⬇ рядом с любым треком или «⬇ Скачать всё» внутри плейлиста.'
+        })}
+    `;
+}
+
+async function renderOfflineView() {
+    const main = document.getElementById('main-content');
+    main.innerHTML = renderSkeletons('tracks');
+    await fetchOfflineList(false);
+    if (state.view !== 'offline') return;
+    paintOfflineViewDom();
 }

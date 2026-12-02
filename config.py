@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 APP_NAME = "Rift"
-APP_VERSION = "8.2.5"
+APP_VERSION = "8.2.6"
 
 
 def _is_writable_dir(path: str) -> bool:
@@ -70,6 +70,8 @@ UI_SETTINGS_FILE = os.path.join(DATA_DIR, "ui_settings.json")
 CUSTOM_THEME_FILE = os.path.join(DATA_DIR, "custom_theme.json")
 WIFI_ACCOUNT_FILE = os.path.join(DATA_DIR, "wifi_account.json")
 AUDIO_CACHE_DIR = os.path.join(DATA_DIR, "audio_cache")
+OFFLINE_DIR = os.path.join(DATA_DIR, "offline_music")
+OFFLINE_COVERS_DIR = os.path.join(OFFLINE_DIR, "_covers")
 LOGS_DIR = os.path.join(DATA_DIR, "logs")
 
 # Кэш и таймауты
