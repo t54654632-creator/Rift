@@ -3428,3 +3428,28 @@ body.theme-dark .ym-lrc-line.is-section {
     background: rgba(0, 245, 212, 0.14);
     border-color: rgba(0, 245, 212, 0.55);
 }
+
+
+/* ==============================================================================
+   RIFT v8.2.12 — ROUND ARTIST PILL CLIPPING FIX & ACTIVE MOBILE NAV CONTRAST
+   ============================================================================== */
+.media-card-img-wrap.round {
+    border-radius: 50%;
+    overflow: visible;
+    background: transparent;
+}
+.media-card-img-wrap.round .media-card-img {
+    border-radius: 50%;
+    background: #1b1b24;
+}
+.media-card-img-wrap.round .card-src-pill {
+    left: 2px;
+    top: 2px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+body.theme-dark .m-nav-btn.active {
+    color: #ffffff !important;
+}
+body.theme-oled .m-nav-btn.active {
+    color: var(--accent-nav, var(--accent)) !important;
+}

@@ -2081,6 +2081,334 @@ def api_home():
 
 
 
+
+# ==============================================================================
+# RESILIENT SOUNDCLOUD FALLBACK ENGINE (API-V2 + HYDRATION + YT-DLP)
+# ==============================================================================
+
+_sc_cid_lock = threading.Lock()
+_sc_cid_cache: dict = {"id": "", "exp": 0.0}
+_SC_UA_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9,ru;q=0.8",
+    "Origin": "https://soundcloud.com",
+    "Referer": "https://soundcloud.com/",
+}
+
+
+def _sc_get_fresh_client_id(force: bool = False) -> str:
+    now = time.time()
+    with _sc_cid_lock:
+        if not force and _sc_cid_cache["id"] and now < _sc_cid_cache["exp"]:
+            return str(_sc_cid_cache["id"])
+
+    found_id = ""
+    for page_url in ("https://soundcloud.com", "https://m.soundcloud.com"):
+        try:
+            rp = HTTP_SESSION.get(page_url, headers=_SC_UA_HEADERS, timeout=(5, 8))
+            if rp.status_code != 200 or not rp.text:
+                continue
+            scripts = re.findall(r'https://a-v2\.sndcdn\.com/assets/[^\s"\'<>]+\.js', rp.text)
+            for js_url in reversed(scripts[-10:]):
+                try:
+                    rj = HTTP_SESSION.get(js_url, headers=_SC_UA_HEADERS, timeout=(4, 7))
+                    if rj.status_code != 200:
+                        continue
+                    m = re.search(r'client_id\s*[:=]\s*["\']([a-zA-Z0-9]{20,40})["\']', rj.text)
+                    if m:
+                        found_id = m.group(1)
+                        break
+                except Exception:
+                    continue
+            if found_id:
+                break
+        except Exception as exc:
+            log.debug("SC client_id scrape error (%s): %s", page_url, exc)
+
+    if found_id:
+        with _sc_cid_lock:
+            _sc_cid_cache["id"] = found_id
+            _sc_cid_cache["exp"] = time.time() + 1800.0
+    return found_id
+
+
+def _sc_normalize_v2_track(item: dict) -> dict | None:
+    if not isinstance(item, dict) or not item.get("id"):
+        return None
+    tid = f"sc_{item['id']}"
+    user = item.get("user") if isinstance(item.get("user"), dict) else {}
+    artist = str(user.get("username") or user.get("full_name") or "SoundCloud").strip()
+    title = str(item.get("title") or "Без названия").strip()
+    dur_ms = item.get("duration") or item.get("full_duration") or 0
+    art = str(item.get("artwork_url") or user.get("avatar_url") or "").strip()
+    if art:
+        art = art.replace("-large.", "-t500x500.").replace("-t200x200.", "-t500x500.")
+    uid = user.get("id")
+    return {
+        "id": tid,
+        "source": "sc",
+        "title": title,
+        "artist": artist,
+        "album": "SoundCloud",
+        "duration": int(dur_ms // 1000) if dur_ms > 1000 else int(dur_ms or 0),
+        "cover": art,
+        "webpage_url": str(item.get("permalink_url") or ""),
+        "artist_id": f"sc_{uid}" if uid else "",
+        "album_id": "",
+    }
+
+
+def _sc_normalize_v2_user(u: dict) -> dict | None:
+    if not isinstance(u, dict) or not u.get("id"):
+        return None
+    name = str(u.get("username") or u.get("full_name") or "").strip()
+    if not name:
+        return None
+    av = str(u.get("avatar_url") or "").strip()
+    if av:
+        av = av.replace("-large.", "-t500x500.")
+    fc = int(u.get("followers_count") or 0)
+    tc = int(u.get("track_count") or 0)
+    subs = f"{fc:,}".replace(",", " ") + " подписчиков" if fc > 0 else (f"{tc} треков · SC" if tc > 0 else "SoundCloud")
+    return {
+        "id": f"sc_{u['id']}",
+        "source": "sc",
+        "name": name,
+        "cover": av,
+        "subscribers": subs,
+    }
+
+
+def _sc_api_v2_search(kind: str, query: str, limit: int) -> list[dict]:
+    for attempt in range(2):
+        cid = _sc_get_fresh_client_id(force=(attempt > 0))
+        if not cid:
+            return []
+        try:
+            r = HTTP_SESSION.get(
+                f"https://api-v2.soundcloud.com/search/{kind}",
+                params={"q": query, "client_id": cid, "limit": limit, "offset": 0},
+                headers=_SC_UA_HEADERS,
+                timeout=(5, 9),
+            )
+            if r.status_code in (401, 403):
+                with _sc_cid_lock:
+                    _sc_cid_cache["id"] = ""
+                    _sc_cid_cache["exp"] = 0.0
+                continue
+            if r.status_code == 200:
+                col = (r.json() or {}).get("collection") or []
+                return col if isinstance(col, list) else []
+        except Exception as exc:
+            log.debug("SC api-v2 search (%s) error: %s", kind, exc)
+            break
+    return []
+
+
+def _sc_hydration_search(kind: str, query: str) -> list[dict]:
+    """Парсит window.__sc_hydration со страницы поиска SoundCloud (работает без client_id)."""
+    path = "sounds" if kind == "tracks" else "people"
+    try:
+        r = HTTP_SESSION.get(
+            f"https://soundcloud.com/search/{path}",
+            params={"q": query},
+            headers={
+                "User-Agent": _SC_UA_HEADERS["User-Agent"],
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9,ru;q=0.8",
+            },
+            timeout=(5, 9),
+        )
+        if r.status_code != 200 or "__sc_hydration" not in r.text:
+            return []
+        m = re.search(r"window\.__sc_hydration\s*=\s*(\[.*?\]);\s*</script>", r.text, flags=re.S)
+        if not m:
+            return []
+        hyd = json.loads(m.group(1))
+        out = []
+        for entry in hyd:
+            if not isinstance(entry, dict):
+                continue
+            data = entry.get("data")
+            if isinstance(data, dict) and isinstance(data.get("collection"), list):
+                out.extend(data["collection"])
+        return out
+    except Exception as exc:
+        log.debug("SC hydration search (%s) error: %s", kind, exc)
+        return []
+
+
+def _sc_ytdlp_search_tracks(query: str, limit: int) -> list[dict]:
+    """Резервный поиск SoundCloud через yt-dlp scsearch (не зависит от веб-вёрстки SC)."""
+    try:
+        import yt_dlp
+
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+            "socket_timeout": 10,
+            "ignoreerrors": True,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"scsearch{max(1, min(limit, 25))}:{query}", download=False) or {}
+        entries = info.get("entries") or []
+        tracks: list[dict] = []
+        seen: set[str] = set()
+        for it in entries:
+            if not isinstance(it, dict):
+                continue
+            raw_id = str(it.get("id") or "").strip()
+            wurl = str(it.get("webpage_url") or it.get("url") or "").strip()
+            if not raw_id and wurl:
+                raw_id = hashlib.sha1(wurl.encode("utf-8")).hexdigest()[:12]
+            if not raw_id:
+                continue
+            tid = raw_id if raw_id.startswith("sc_") else f"sc_{raw_id}"
+            if tid in seen:
+                continue
+            seen.add(tid)
+            thumbs = it.get("thumbnails") or []
+            cover = str(it.get("thumbnail") or "")
+            if not cover and thumbs and isinstance(thumbs, list):
+                best = max(
+                    (x for x in thumbs if isinstance(x, dict) and x.get("url")),
+                    key=lambda x: (x.get("width") or 0) * (x.get("height") or 0),
+                    default=None,
+                )
+                if best:
+                    cover = str(best.get("url") or "")
+            uid = str(it.get("uploader_id") or "").strip()
+            tracks.append({
+                "id": tid,
+                "source": "sc",
+                "title": str(it.get("title") or "Без названия").strip(),
+                "artist": str(it.get("uploader") or it.get("channel") or "SoundCloud").strip(),
+                "album": "SoundCloud",
+                "duration": int(it.get("duration") or 0),
+                "cover": cover,
+                "webpage_url": wurl,
+                "artist_id": f"sc_{uid}" if uid.isdigit() else "",
+                "album_id": "",
+            })
+        return tracks[:limit]
+    except Exception as exc:
+        log.debug("SC yt-dlp search fallback error: %s", exc)
+        return []
+
+
+def _sc_search_tracks_resilient(query: str, limit: int = 20) -> list[dict]:
+    # 1. Основной провайдер providers.soundcloud
+    try:
+        res = search_sc_tracks(query, limit) or []
+        if res:
+            return res[:limit]
+    except Exception as exc:
+        log.debug("providers.soundcloud search_sc_tracks failed: %s", exc)
+
+    # 2. Прямой api-v2 с пересобранным client_id
+    col = _sc_api_v2_search("tracks", query, limit)
+    tracks = [t for t in (_sc_normalize_v2_track(x) for x in col) if t]
+    if tracks:
+        save_tracks_bulk(tracks)
+        return tracks[:limit]
+
+    # 3. Парсинг __sc_hydration без client_id
+    col_h = _sc_hydration_search("tracks", query)
+    tracks_h = [t for t in (_sc_normalize_v2_track(x) for x in col_h) if t]
+    if tracks_h:
+        save_tracks_bulk(tracks_h)
+        return tracks_h[:limit]
+
+    # 4. Надёжный резерв через yt-dlp scsearch
+    tracks_y = _sc_ytdlp_search_tracks(query, limit)
+    if tracks_y:
+        save_tracks_bulk(tracks_y)
+    return tracks_y[:limit]
+
+
+def _sc_search_artists_resilient(query: str, limit: int = 10) -> list[dict]:
+    # 1. Основной провайдер providers.soundcloud
+    try:
+        res = search_sc_artists(query, limit) or []
+        if res:
+            return res[:limit]
+    except Exception as exc:
+        log.debug("providers.soundcloud search_sc_artists failed: %s", exc)
+
+    # 2. Прямой api-v2/search/users со свежим client_id
+    col = _sc_api_v2_search("users", query, limit)
+    arts = [a for a in (_sc_normalize_v2_user(x) for x in col) if a]
+    if arts:
+        return arts[:limit]
+
+    # 3. Парсинг __sc_hydration (people) без client_id
+    col_h = _sc_hydration_search("users", query)
+    arts_h = [a for a in (_sc_normalize_v2_user(x) for x in col_h) if a]
+    if arts_h:
+        return arts_h[:limit]
+
+    return []
+
+
+def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "") -> dict | None:
+    """Резервное извлечение аудиопотока SoundCloud через yt-dlp, если client_id в providers.soundcloud протух."""
+    url = str(source_url or "").strip()
+    if not url:
+        try:
+            with get_db() as conn:
+                row = conn.execute("SELECT webpage_url FROM tracks WHERE id = ?", (track_id,)).fetchone()
+                if row and row["webpage_url"]:
+                    url = str(row["webpage_url"]).strip()
+        except Exception:
+            pass
+    if not url:
+        return None
+    try:
+        import yt_dlp
+
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "format": "bestaudio/best",
+            "skip_download": True,
+            "socket_timeout": 12,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False) or {}
+        fmts = info.get("formats") or []
+        chosen = None
+        for f in reversed(fmts):
+            if not isinstance(f, dict) or not f.get("url"):
+                continue
+            proto = str(f.get("protocol") or "").lower()
+            if proto in ("http", "https") and f.get("acodec") != "none":
+                chosen = f
+                break
+        if not chosen:
+            chosen = info if info.get("url") else (fmts[-1] if fmts else None)
+        if not chosen or not chosen.get("url"):
+            return None
+        stream_url = str(chosen["url"])
+        ext = str(chosen.get("ext") or "mp3").lower()
+        proto = str(chosen.get("protocol") or "").lower()
+        is_hls = ("m3u8" in proto) or (".m3u8" in stream_url.lower())
+        meta = {
+            "url": stream_url,
+            "headers": dict(chosen.get("http_headers") or info.get("http_headers") or {}),
+            "ext": ext,
+            "content_type": "audio/mp4" if ext in ("m4a", "mp4") else "audio/mpeg",
+            "is_hls": is_hls,
+        }
+        cache_set(_stream_cache, track_id, meta, STREAM_CACHE_TTL)
+        return meta
+    except Exception as exc:
+        log.debug("SC yt-dlp stream fallback failed (%s): %s", track_id, exc)
+        return None
+
+
 _ARTIST_CLONE_MARKER_RE = re.compile(
     r"\b("
     r"archive|archived|архив|архивы|"
@@ -2306,7 +2634,7 @@ def api_search():
         return jsonify(res_link)
 
     ym_active = get_ym_client() is not None
-    cache_key = f"search_v83:{tab}:{int(ym_active)}:{q.lower()}"
+    cache_key = f"search_v84:{tab}:{int(ym_active)}:{q.lower()}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -2356,14 +2684,14 @@ def api_search():
             res["artists"] = _dedupe_and_rank_artists(ym_data["artists"], q, 8)
             res["albums"] = ym_data["albums"]
         elif tab == "sc":
-            f_sc_t = _search_pool.submit(search_sc_tracks, q, 28)
-            f_sc_a = _search_pool.submit(search_sc_artists, q, 10)
+            f_sc_t = _search_pool.submit(_sc_search_tracks_resilient, q, 28)
+            f_sc_a = _search_pool.submit(_sc_search_artists_resilient, q, 10)
             try:
-                res["sc_tracks"] = f_sc_t.result(timeout=14)
+                res["sc_tracks"] = f_sc_t.result(timeout=18)
             except Exception:
                 res["sc_tracks"] = []
             try:
-                res["artists"] = _dedupe_and_rank_artists(f_sc_a.result(timeout=10), q, 8)
+                res["artists"] = _dedupe_and_rank_artists(f_sc_a.result(timeout=14), q, 8)
             except Exception:
                 res["artists"] = []
         elif tab == "tracks":
@@ -2377,7 +2705,7 @@ def api_search():
                     res["tracks"].append(t)
         elif tab == "artists":
             f_ytm = _search_pool.submit(lambda: ytm.search(q, filter="artists", limit=14) or [])
-            f_sc = _search_pool.submit(search_sc_artists, q, 8)
+            f_sc = _search_pool.submit(_sc_search_artists_resilient, q, 8)
             ym_arts = search_ym_artists(q, limit=12) if ym_active else []
             sc_arts = []
             ytm_arts = []
@@ -2412,8 +2740,8 @@ def api_search():
                 "ytm_songs": _search_pool.submit(lambda: ytm.search(q, filter="songs", limit=10) or []),
                 "ytm_art": _search_pool.submit(lambda: ytm.search(q, filter="artists", limit=5) or []),
                 "ytm_alb": _search_pool.submit(lambda: ytm.search(q, filter="albums", limit=8) or []),
-                "sc_tracks": _search_pool.submit(search_sc_tracks, q, 10),
-                "sc_art": _search_pool.submit(search_sc_artists, q, 4),
+                "sc_tracks": _search_pool.submit(_sc_search_tracks_resilient, q, 10),
+                "sc_art": _search_pool.submit(_sc_search_artists_resilient, q, 4),
             }
             if ym_active:
                 futs["ym_all"] = _search_pool.submit(search_ym_all, q, 16, 6, 8)
@@ -2475,8 +2803,9 @@ def api_search():
         res["error"] = f"Ошибка поиска: {e}"
         return jsonify(res)
 
-    save_tracks_bulk(res["tracks"])
-    cache_set(_data_cache, cache_key, res, DATA_CACHE_TTL)
+    save_tracks_bulk(res["tracks"] + res["sc_tracks"])
+    if res["tracks"] or res["ym_tracks"] or res["sc_tracks"] or res["artists"] or res["albums"]:
+        cache_set(_data_cache, cache_key, res, DATA_CACHE_TTL)
     return jsonify(res)
 
 
@@ -2490,10 +2819,10 @@ def api_artist_resolve():
     primary = re.split(r",|&|feat\.|ft\.", name, maxsplit=1, flags=re.I)[0].strip() or name
 
     if prefer == "sc":
-        sc_hits = search_sc_artists(primary, limit=3)
+        sc_hits = _sc_search_artists_resilient(primary, limit=3)
         if sc_hits:
             return api_artist(sc_hits[0]["id"])
-        sc_tracks = search_sc_tracks(primary, limit=25)
+        sc_tracks = _sc_search_tracks_resilient(primary, limit=25)
         if sc_tracks:
             return jsonify(
                 {
@@ -3490,8 +3819,10 @@ def api_stream(track_id: str):
     try:
         meta = extract_stream_info(track_id, force_refresh=force_refresh, source_url=source_url)
     except Exception as e:
-        log.warning("[stream 502] extract %s: %s", track_id, e)
-        return jsonify({"error": f"Не удалось получить поток: {e}"}), 502
+        meta = _sc_ytdlp_stream_fallback(track_id, source_url) if track_id.startswith("sc_") else None
+        if meta is None:
+            log.warning("[stream 502] extract %s: %s", track_id, e)
+            return jsonify({"error": f"Не удалось получить поток: {e}"}), 502
 
     if meta.get("is_cached_bytes"):
         cached_dz = hls_cache_get(track_id)

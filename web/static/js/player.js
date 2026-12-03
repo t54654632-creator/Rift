@@ -4113,13 +4113,27 @@ function applyCustomThemeVars(ct) {
     const imgUrl = resolveWallpaperCssUrl(imgRaw);
     const hasColors = Boolean(ct && ct.enabled);
 
+    const _isDarkHex = (hex) => {
+        const m = String(hex || '').trim().match(/^#([0-9a-f]{6})$/i);
+        if (!m) return false;
+        const r = parseInt(m[1].slice(0, 2), 16);
+        const g = parseInt(m[1].slice(2, 4), 16);
+        const b = parseInt(m[1].slice(4, 6), 16);
+        return (0.299 * r + 0.587 * g + 0.114 * b) < 72;
+    };
     if (!hasColors) {
-        ['--accent', '--bg', '--bg-sidebar', '--card', '--text'].forEach((v) => {
+        ['--accent', '--accent-nav', '--bg', '--bg-sidebar', '--card', '--text'].forEach((v) => {
             root.style.removeProperty(v);
             body.style.removeProperty(v);
         });
     } else {
-        if (ct.accent) { root.style.setProperty('--accent', ct.accent); body.style.setProperty('--accent', ct.accent); }
+        if (ct.accent) {
+            root.style.setProperty('--accent', ct.accent);
+            body.style.setProperty('--accent', ct.accent);
+            const navCol = _isDarkHex(ct.accent) ? '#f5f7fa' : ct.accent;
+            root.style.setProperty('--accent-nav', navCol);
+            body.style.setProperty('--accent-nav', navCol);
+        }
         if (ct.bg) { root.style.setProperty('--bg', ct.bg); body.style.setProperty('--bg', ct.bg); }
         if (ct.sidebar) { root.style.setProperty('--bg-sidebar', ct.sidebar); body.style.setProperty('--bg-sidebar', ct.sidebar); }
         if (ct.card) { root.style.setProperty('--card', ct.card); body.style.setProperty('--card', ct.card); }
