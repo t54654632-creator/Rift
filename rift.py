@@ -2308,9 +2308,25 @@ def _sc_search_tracks_resilient(query: str, limit: int = 20) -> list[dict]:
     except Exception as exc:
         log.debug("providers.soundcloud search_sc_tracks failed: %s", exc)
 
-    # 2. Прямой api-v2 с пересобранным client_id
+    # 2. Прямой api-v2 с пересобранным client_id (tracks + общий search)
     col = _sc_api_v2_search("tracks", query, limit)
     tracks = [t for t in (_sc_normalize_v2_track(x) for x in col) if t]
+    if not tracks:
+        col_all = _sc_api_v2_search("", query, limit) if False else []
+        cid_g = _sc_get_fresh_client_id(force=False)
+        if cid_g:
+            try:
+                rg = HTTP_SESSION.get(
+                    "https://api-v2.soundcloud.com/search",
+                    params={"q": query, "client_id": cid_g, "limit": limit, "offset": 0},
+                    headers=_SC_UA_HEADERS,
+                    timeout=(5, 9),
+                )
+                if rg.status_code == 200:
+                    col_all = (rg.json() or {}).get("collection") or []
+            except Exception:
+                col_all = []
+        tracks = [t for t in (_sc_normalize_v2_track(x) for x in col_all if isinstance(x, dict) and x.get("kind") == "track") if t]
     if tracks:
         save_tracks_bulk(tracks)
         return tracks[:limit]
@@ -2409,6 +2425,199 @@ def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "") -> dict | Non
         return None
 
 
+def _sc_extract_tracks_from_ytdlp_url(url: str, limit: int = 30) -> list[dict]:
+    if not url:
+        return []
+    try:
+        import yt_dlp
+
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+            "playlistend": max(1, min(limit, 40)),
+            "socket_timeout": 10,
+            "ignoreerrors": True,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False) or {}
+        entries = info.get("entries") or []
+        tracks: list[dict] = []
+        seen: set[str] = set()
+        for it in entries:
+            if not isinstance(it, dict):
+                continue
+            raw_id = str(it.get("id") or "").strip()
+            wurl = str(it.get("webpage_url") or it.get("url") or "").strip()
+            if not raw_id and wurl:
+                raw_id = hashlib.sha1(wurl.encode("utf-8")).hexdigest()[:12]
+            if not raw_id:
+                continue
+            tid = raw_id if raw_id.startswith("sc_") else f"sc_{raw_id}"
+            if tid in seen:
+                continue
+            seen.add(tid)
+            cover = str(it.get("thumbnail") or "")
+            thumbs = it.get("thumbnails") or []
+            if not cover and thumbs and isinstance(thumbs, list):
+                best = max(
+                    (x for x in thumbs if isinstance(x, dict) and x.get("url")),
+                    key=lambda x: (x.get("width") or 0) * (x.get("height") or 0),
+                    default=None,
+                )
+                if best:
+                    cover = str(best.get("url") or "")
+            uid = str(it.get("uploader_id") or "").strip()
+            tracks.append({
+                "id": tid,
+                "source": "sc",
+                "title": str(it.get("title") or "Без названия").strip(),
+                "artist": str(it.get("uploader") or it.get("channel") or "SoundCloud").strip(),
+                "album": "SoundCloud",
+                "duration": int(it.get("duration") or 0),
+                "cover": cover,
+                "webpage_url": wurl,
+                "artist_id": f"sc_{uid}" if uid.isdigit() else "",
+                "album_id": "",
+            })
+        return tracks[:limit]
+    except Exception as exc:
+        log.debug("SC yt-dlp artist url extract error (%s): %s", url, exc)
+        return []
+
+
+def _sc_fetch_artist_page_resilient(uid: str, name_hint: str = "") -> dict:
+    """Загружает профиль и треки артиста SoundCloud с 4-уровневым фолбэком (никогда не даёт пустую страницу без причины)."""
+    base_payload: dict | None = None
+    try:
+        p = fetch_sc_artist_page(uid)
+        if isinstance(p, dict):
+            base_payload = dict(p)
+            if base_payload.get("tracks"):
+                save_tracks_bulk(base_payload["tracks"])
+                return base_payload
+    except Exception as exc:
+        log.debug("providers.soundcloud fetch_sc_artist_page(%s) failed: %s", uid, exc)
+
+    name = str((base_payload or {}).get("name") or name_hint or "SoundCloud Артист").strip()
+    cover = str((base_payload or {}).get("cover") or "").strip()
+    description = str((base_payload or {}).get("description") or "").strip()
+    subscribers = str((base_payload or {}).get("subscribers") or "").strip()
+    permalink_url = ""
+    tracks: list[dict] = []
+    seen_ids: set[str] = set()
+
+    def _add_raw_items(items: list) -> None:
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            # В /stream/users/{uid} трек лежит внутри ключа "track"
+            obj = it.get("track") if isinstance(it.get("track"), dict) else it
+            if obj.get("kind") and obj.get("kind") != "track":
+                continue
+            t = _sc_normalize_v2_track(obj)
+            if t and t["id"] not in seen_ids:
+                seen_ids.add(t["id"])
+                tracks.append(t)
+
+    # 2. Прямой api-v2 со свежим client_id: профиль + toptracks + tracks + stream (включая репосты)
+    cid = _sc_get_fresh_client_id(force=False)
+    for attempt in range(2):
+        if attempt == 1:
+            cid = _sc_get_fresh_client_id(force=True)
+        if not cid:
+            break
+        need_retry = False
+        try:
+            ru = HTTP_SESSION.get(
+                f"https://api-v2.soundcloud.com/users/{uid}",
+                params={"client_id": cid},
+                headers=_SC_UA_HEADERS,
+                timeout=(5, 8),
+            )
+            if ru.status_code in (401, 403):
+                need_retry = True
+            elif ru.status_code == 200:
+                u = ru.json() or {}
+                if isinstance(u, dict):
+                    name = str(u.get("username") or u.get("full_name") or name).strip()
+                    av = str(u.get("avatar_url") or "").strip()
+                    if av:
+                        cover = av.replace("-large.", "-t500x500.")
+                    description = str(u.get("description") or description).strip()
+                    permalink_url = str(u.get("permalink_url") or "").strip()
+                    fc = int(u.get("followers_count") or 0)
+                    if fc > 0 and not subscribers:
+                        subscribers = f"{fc:,}".replace(",", " ") + " подп."
+        except Exception as exc:
+            log.debug("SC user info(%s) error: %s", uid, exc)
+
+        if need_retry:
+            continue
+
+        for endpoint in (
+            f"https://api-v2.soundcloud.com/users/{uid}/toptracks",
+            f"https://api-v2.soundcloud.com/users/{uid}/tracks",
+            f"https://api-v2.soundcloud.com/stream/users/{uid}",
+        ):
+            if len(tracks) >= 24:
+                break
+            try:
+                rt = HTTP_SESSION.get(
+                    endpoint,
+                    params={"client_id": cid, "limit": 30, "representation": "full"},
+                    headers=_SC_UA_HEADERS,
+                    timeout=(5, 9),
+                )
+                if rt.status_code in (401, 403):
+                    need_retry = True
+                    break
+                if rt.status_code == 200:
+                    col = (rt.json() or {}).get("collection") or []
+                    if isinstance(col, list):
+                        _add_raw_items(col)
+            except Exception as exc:
+                log.debug("SC artist endpoint %s error: %s", endpoint, exc)
+        if not need_retry:
+            break
+
+    # 3. Если у профиля есть ссылка soundcloud.com/<slug>, пробуем yt-dlp напрямую по странице треков
+    if not tracks and permalink_url:
+        for u_try in (permalink_url.rstrip("/") + "/tracks", permalink_url):
+            yt_tr = _sc_extract_tracks_from_ytdlp_url(u_try, limit=28)
+            for t in yt_tr:
+                if t["id"] not in seen_ids:
+                    seen_ids.add(t["id"])
+                    tracks.append(t)
+            if tracks:
+                break
+
+    # 4. Фолбэк: если на самом профиле артиста в SC нет залитых треков (или они скрыты),
+    #    подбираем его треки и фиты через устойчивый поиск SoundCloud по имени!
+    if not tracks and name and name != "SoundCloud Артист":
+        found = _sc_search_tracks_resilient(name, limit=24)
+        for t in found:
+            if t["id"] not in seen_ids:
+                seen_ids.add(t["id"])
+                tracks.append(t)
+
+    save_tracks_bulk(tracks)
+    return {
+        "id": f"sc_{uid}",
+        "source": "sc",
+        "name": name,
+        "cover": cover or (tracks[0].get("cover") if tracks else ""),
+        "description": description,
+        "subscribers": subscribers or (f"{len(tracks)} треков · SoundCloud" if tracks else "SoundCloud"),
+        "tracks": tracks,
+        "albums": (base_payload or {}).get("albums") or [],
+        "similar_artists": (base_payload or {}).get("similar_artists") or [],
+    }
+
+
+
+
 _ARTIST_CLONE_MARKER_RE = re.compile(
     r"\b("
     r"archive|archived|архив|архивы|"
@@ -2501,13 +2710,19 @@ def _parse_subs_count(subs: str) -> float:
     return val
 
 
-def _dedupe_and_rank_artists(candidates: list[dict], query: str, limit: int) -> list[dict]:
-    """Оставляет 1 оригинал вместо пачки клонов/архивов/перезаливов/кросс-платформенных дублей."""
+def _dedupe_and_rank_artists(
+    candidates: list[dict],
+    query: str,
+    limit: int,
+    boost_artist_ids: dict[str, float] | None = None,
+) -> list[dict]:
+    """Убирает клоны/архивы/перезаливы и кросс-платформенные дубли, но сохраняет реальных омонимов ЯМ (напр. VILLIAN и Villian) и поднимает артистов из топ-треков."""
     q_skel = _artist_skeleton(query, strip_suffixes=False)
     q_clean_skel = _artist_skeleton(query, strip_suffixes=True) or q_skel
+    boost_map = boost_artist_ids or {}
 
     src_bonus = {"ym": 34.0, "ytm": 18.0, "sc": 8.0}
-    scored: list[tuple[float, int, str, str, bool, float, dict]] = []
+    scored: list[tuple[float, int, str, str, bool, float, bool, dict]] = []
     seen_ids: set[str] = set()
 
     for idx, raw_a in enumerate(candidates):
@@ -2537,6 +2752,11 @@ def _dedupe_and_rank_artists(candidates: list[dict], query: str, limit: int) -> 
         if subs > 0:
             score += min(45.0, math.log10(subs + 1.0) * 8.0)
 
+        # Главный сигнал релевантности: артист реально поёт топ-треки в результатах поиска!
+        track_boost = float(boost_map.get(aid, 0.0))
+        if track_boost > 0:
+            score += track_boost
+
         if q_skel and raw_skel == q_skel:
             score += 65.0
         elif q_clean_skel and clean_skel == q_clean_skel:
@@ -2552,19 +2772,40 @@ def _dedupe_and_rank_artists(candidates: list[dict], query: str, limit: int) -> 
             score -= 14.0
         score -= idx * 0.35
 
-        scored.append((score, idx, clean_skel, raw_skel, is_clone, subs, a))
+        scored.append((score, idx, clean_skel, raw_skel, is_clone, subs, has_cover, a))
 
     scored.sort(key=lambda item: item[0], reverse=True)
 
     result: list[dict] = []
     kept_skels: list[str] = []
+    kept_skel_sources: dict[str, set[str]] = {}
+    kept_skel_ym_count: dict[str, int] = {}
+    kept_skel_covers: dict[str, set[str]] = {}
     has_clean_exact = False
     exact_subs = 0.0
 
-    for _score, _idx, clean_skel, raw_skel, is_clone, subs, a in scored:
-        # 1. Прямой дубль (включая кросс-платформенные ЯМ/YTM/SC, гомоглифы а/a, ё/е, суффиксы Official/Topic/Archive)
-        if clean_skel in kept_skels:
-            continue
+    for _score, _idx, clean_skel, raw_skel, is_clone, subs, has_cover, a in scored:
+        src = str(a.get("source") or "ytm")
+        aid = str(a.get("id") or "")
+        cov = str(a.get("cover") or "").strip()
+        is_track_backed = float(boost_map.get(aid, 0.0)) > 0
+
+        # 1. Дедупликация по каноническому скелету имени:
+        #    - Кросс-платформенные дубли (ЯМ + YTM + SC) всегда схлопываем в 1 карточку.
+        #    - Но если внутри Яндекс Музыки есть 2 реальных разных омонима с разными ID и обложками
+        #      (например, VILLIAN с 15 треками и Villian с 35 треками) — сохраняем до 2 (или 3, если из топ-треков)!
+        if clean_skel in kept_skel_sources:
+            allow_ym_homonym = (
+                src == "ym"
+                and "ym" in kept_skel_sources[clean_skel]
+                and not is_clone
+                and has_cover
+                and cov not in kept_skel_covers.get(clean_skel, set())
+                and (kept_skel_ym_count.get(clean_skel, 0) < (3 if is_track_backed else 2))
+                and (is_track_backed or subs >= 3)
+            )
+            if not allow_ym_homonym:
+                continue
 
         # 2. Если оригинал уже найден — выкидываем любые архивы, фан-аккаунты, сливы, перезаливы и sped-up
         if has_clean_exact and is_clone:
@@ -2573,6 +2814,8 @@ def _dedupe_and_rank_artists(candidates: list[dict], query: str, limit: int) -> 
         # 3. Выкидываем клоны с приписанными цифрами/мусором к имени уже найденного артиста (madk1d1, madk1d99, madk1dx)
         is_near_clone = False
         for ks in kept_skels:
+            if ks == clean_skel:
+                continue
             if len(ks) >= 4:
                 if clean_skel.startswith(ks):
                     rem = clean_skel[len(ks):]
@@ -2589,18 +2832,24 @@ def _dedupe_and_rank_artists(candidates: list[dict], query: str, limit: int) -> 
 
         # 4. Если оригинал уже есть — скрываем малоизвестные клоны-подражатели из SC/YTM, содержащие имя оригинала
         #    (но сохраняем реальные дуэты вида "Miyagi & Эндшпиль" / "feat.")
-        if has_clean_exact and q_clean_skel and len(q_clean_skel) >= 4 and q_clean_skel in raw_skel:
-            is_collab = bool(re.search(r"(&|,|\bfeat\.?|\bft\.?|\bx\b|\bи\b)", str(a.get("name") or ""), re.I))
+        if has_clean_exact and q_clean_skel and len(q_clean_skel) >= 4 and q_clean_skel in raw_skel and clean_skel != q_clean_skel:
+            is_collab = bool(re.search(r"(&|,|feat\.?|ft\.?|x|и)", str(a.get("name") or ""), re.I))
             if not is_collab:
-                if a.get("source") == "sc" and subs < 10_000:
+                if src == "sc" and subs < 10_000:
                     continue
-                if a.get("source") == "ytm" and (subs < 5_000 or (exact_subs >= 50_000 and subs < exact_subs * 0.03)):
+                if src == "ytm" and (subs < 5_000 or (exact_subs >= 50_000 and subs < exact_subs * 0.03)):
                     continue
-                if a.get("source") == "ym" and not str(a.get("cover") or "").strip():
+                if src == "ym" and not has_cover:
                     continue
 
         result.append(a)
-        kept_skels.append(clean_skel)
+        if clean_skel not in kept_skels:
+            kept_skels.append(clean_skel)
+        kept_skel_sources.setdefault(clean_skel, set()).add(src)
+        if src == "ym":
+            kept_skel_ym_count[clean_skel] = kept_skel_ym_count.get(clean_skel, 0) + 1
+        if cov:
+            kept_skel_covers.setdefault(clean_skel, set()).add(cov)
         if q_clean_skel and clean_skel == q_clean_skel and not is_clone:
             has_clean_exact = True
             exact_subs = max(exact_subs, subs)
@@ -2634,7 +2883,7 @@ def api_search():
         return jsonify(res_link)
 
     ym_active = get_ym_client() is not None
-    cache_key = f"search_v84:{tab}:{int(ym_active)}:{q.lower()}"
+    cache_key = f"search_v85:{tab}:{int(ym_active)}:{q.lower()}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -2642,15 +2891,71 @@ def api_search():
     ytm = get_ytm()
     res = {k: [] for k in empty_resp}
 
-    def _merge_artists(ym_list: list[dict], ytm_list: list[dict], sc_list: list[dict], limit: int) -> list[dict]:
+    def _collect_track_artist_boost(tracks_list: list[dict]) -> tuple[dict[str, float], list[dict]]:
+        """Находит artist_id из топ-треков выдачи, чтобы настоящий автор хитов (как VILLIAN в ДИНАСТИЯ) всегда был №1."""
+        boost: dict[str, float] = {}
+        extra_ym_ids: list[str] = []
+        q_clean = _artist_skeleton(q, strip_suffixes=True)
+        for pos, tr in enumerate((tracks_list or [])[:12]):
+            if not isinstance(tr, dict):
+                continue
+            aid = str(tr.get("artist_id") or "").strip()
+            if not aid:
+                continue
+            w = max(14.0, 68.0 - pos * 6.0)
+            boost[aid] = boost.get(aid, 0.0) + w
+            # Если артист из топ-треков ЯМ совпадает с запросом — запомним его ID на случай, если ЯМ не вернула его в коротком списке артистов
+            if aid.startswith("ym_") and q_clean:
+                art_str = str(tr.get("artist") or "")
+                parts = [p.strip() for p in re.split(r",|&|feat\.?|ft\.?", art_str, flags=re.I) if p.strip()]
+                if any(_artist_skeleton(p, strip_suffixes=True) == q_clean for p in parts):
+                    raw_id = aid[3:]
+                    if raw_id.isdigit() and raw_id not in extra_ym_ids:
+                        extra_ym_ids.append(raw_id)
+        extra_arts: list[dict] = []
+        if extra_ym_ids and ym_active:
+            try:
+                ym_c = get_ym_client()
+                if ym_c is not None:
+                    objs = ym_c.artists(extra_ym_ids[:4]) or []
+                    for obj in objs:
+                        oid = getattr(obj, "id", None)
+                        oname = getattr(obj, "name", None)
+                        if not oid or not oname:
+                            continue
+                        cov_uri = getattr(getattr(obj, "cover", None), "uri", None)
+                        cov = f"https://{cov_uri.replace('%%', '400x400')}" if cov_uri else ""
+                        cnts = getattr(obj, "counts", None)
+                        tc = int(getattr(cnts, "tracks", 0) or 0) if cnts else 0
+                        ac = int(getattr(cnts, "direct_albums", 0) or 0) if cnts else 0
+                        sub = f"{tc} треков · {ac} релизов" if tc else "Яндекс Музыка"
+                        extra_arts.append({
+                            "id": f"ym_{oid}",
+                            "source": "ym",
+                            "name": str(oname),
+                            "cover": cov,
+                            "subscribers": sub,
+                        })
+            except Exception as _exc:
+                log.debug("Extra YM track-artist lookup error: %s", _exc)
+        return boost, extra_arts
+
+    def _merge_artists(
+        ym_list: list[dict],
+        ytm_list: list[dict],
+        sc_list: list[dict],
+        limit: int,
+        tracks_hint: list[dict] | None = None,
+    ) -> list[dict]:
+        boost, extra_ym = _collect_track_artist_boost(tracks_hint or [])
         combined: list[dict] = []
-        for src_list, default_src in ((ym_list, "ym"), (ytm_list, "ytm"), (sc_list, "sc")):
+        for src_list, default_src in ((extra_ym, "ym"), (ym_list, "ym"), (ytm_list, "ytm"), (sc_list, "sc")):
             for a in src_list or []:
                 if isinstance(a, dict) and a.get("id") and a.get("name"):
                     item = dict(a)
                     item.setdefault("source", default_src)
                     combined.append(item)
-        return _dedupe_and_rank_artists(combined, q, limit)
+        return _dedupe_and_rank_artists(combined, q, limit, boost_artist_ids=boost)
 
     def _merge_albums(ym_list: list[dict], ytm_list: list[dict], limit: int) -> list[dict]:
         merged = []
@@ -2681,7 +2986,7 @@ def api_search():
                 return jsonify(res)
             ym_data = search_ym_all(q, track_limit=28, artist_limit=10, album_limit=10)
             res["ym_tracks"] = ym_data["tracks"]
-            res["artists"] = _dedupe_and_rank_artists(ym_data["artists"], q, 8)
+            res["artists"] = _merge_artists(ym_data["artists"], [], [], 8, tracks_hint=ym_data["tracks"])
             res["albums"] = ym_data["albums"]
         elif tab == "sc":
             f_sc_t = _search_pool.submit(_sc_search_tracks_resilient, q, 28)
@@ -2706,7 +3011,14 @@ def api_search():
         elif tab == "artists":
             f_ytm = _search_pool.submit(lambda: ytm.search(q, filter="artists", limit=14) or [])
             f_sc = _search_pool.submit(_sc_search_artists_resilient, q, 8)
+            f_ym_t = _search_pool.submit(search_ym_tracks, q, 8) if ym_active else None
             ym_arts = search_ym_artists(q, limit=12) if ym_active else []
+            ym_hint_tracks = []
+            if f_ym_t is not None:
+                try:
+                    ym_hint_tracks = f_ym_t.result(timeout=6) or []
+                except Exception:
+                    ym_hint_tracks = []
             sc_arts = []
             ytm_arts = []
             try:
@@ -2721,7 +3033,7 @@ def api_search():
                         ytm_arts.append(a)
             except Exception as _exc:
                 log.debug("Игнорируемое исключение: %s", _exc)
-            res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 12)
+            res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 12, tracks_hint=ym_hint_tracks)
         elif tab == "albums":
             f_ytm = _search_pool.submit(lambda: ytm.search(q, filter="albums", limit=16) or [])
             ym_albs = search_ym_albums(q, limit=14) if ym_active else []
@@ -2797,7 +3109,7 @@ def api_search():
             except Exception as _exc:
                 log.debug("Игнорируемое исключение: %s", _exc)
 
-            res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 6)
+            res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 6, tracks_hint=res["ym_tracks"] + res["tracks"] + res["sc_tracks"])
             res["albums"] = _merge_albums(ym_albs, ytm_albs, 10)
     except Exception as e:
         res["error"] = f"Ошибка поиска: {e}"
@@ -2821,7 +3133,9 @@ def api_artist_resolve():
     if prefer == "sc":
         sc_hits = _sc_search_artists_resilient(primary, limit=3)
         if sc_hits:
-            return api_artist(sc_hits[0]["id"])
+            payload = _sc_fetch_artist_page_resilient(sc_hits[0]["id"][3:], name_hint=sc_hits[0].get("name") or primary)
+            if payload.get("tracks"):
+                return jsonify(payload)
         sc_tracks = _sc_search_tracks_resilient(primary, limit=25)
         if sc_tracks:
             return jsonify(
@@ -2859,7 +3173,7 @@ def api_artist_resolve():
 def api_artist(artist_id: str):
     prefer_ym = request.args.get("prefer_ym") == "1"
     name_hint = request.args.get("name", "").strip()
-    cache_key = f"artist_v75:{artist_id}:{int(prefer_ym)}"
+    cache_key = f"artist_v85:{artist_id}:{int(prefer_ym)}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -2873,11 +3187,12 @@ def api_artist(artist_id: str):
         except Exception as e:
             return jsonify({"error": f"Не удалось загрузить артиста ЯМ: {e}"}), 502
 
-    # 2. Прямой артист SoundCloud (sc_<id>) -> треки из SoundCloud без токена!
+    # 2. Прямой артист SoundCloud (sc_<id>) -> треки из SoundCloud с 4-уровневым резервом!
     if artist_id.startswith("sc_"):
         try:
-            payload = fetch_sc_artist_page(artist_id[3:])
-            cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL)
+            payload = _sc_fetch_artist_page_resilient(artist_id[3:], name_hint=name_hint)
+            if payload.get("tracks"):
+                cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL)
             return jsonify(payload)
         except Exception as e:
             return jsonify({"error": f"Не удалось загрузить артиста SoundCloud: {e}"}), 502
