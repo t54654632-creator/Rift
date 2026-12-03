@@ -36,7 +36,7 @@
             </div>
             <div>
                 <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
-                <div class="brand-tag">v8.2.8</div>
+                <div class="brand-tag">v8.2.11</div>
             </div>
         </div>
 
@@ -389,7 +389,10 @@
                 <span id="lrc-offset-val" class="tabular" style="min-width:40px;text-align:center;cursor:pointer;" onclick="resetLyricOffset()" title="Сбросить сдвиг">0.0с</span>
                 <button class="lrc-off-btn" onclick="nudgeLyricOffset(0.5)" title="Быстрее (+0.5 сек)">+</button>
             </div>
-            <button class="btn-ghost" style="padding:7px 10px;font-size:12px;" onclick="promptManualLyricsSearch()" title="Найти другой текст вручную (если название трека нестандартное)">
+            <button class="btn-ghost" id="btn-tap-sync" style="padding:7px 10px;font-size:12px;" onclick="toggleLyricTapSyncMode()" title="Подогнать авто-такт: включи и кликни по строке, которую поют прямо сейчас">
+                🎯 Подгон
+            </button>
+            <button class="btn-ghost" style="padding:7px 10px;font-size:12px;" onclick="promptManualLyricsSearch()" title="Найти текст песни в интернете (ЯМ, LRCLIB, NetEase, Genius, YTM)">
                 🔍 Текст
             </button>
             <button class="btn-ghost" style="padding:7px 11px;font-size:12px;color:var(--ym-accent);border-color:rgba(255,204,0,0.35);" onclick="launchWaveByCurrentTrack()" title="Запустить Мою волну по этому треку">

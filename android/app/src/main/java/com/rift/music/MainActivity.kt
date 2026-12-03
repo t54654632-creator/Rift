@@ -5,12 +5,14 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -31,8 +33,37 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        @Volatile
+        private var activeRef: WeakReference<MainActivity>? = null
+
+        @Volatile
+        private var lastMediaKeyCode: Int = -1
+
+        @Volatile
+        private var lastMediaKeyAtMs: Long = 0L
+
+        fun shouldAcceptMediaKey(keyCode: Int): Boolean {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (keyCode == lastMediaKeyCode && (now - lastMediaKeyAtMs) < 160L) {
+                return false
+            }
+            lastMediaKeyCode = keyCode
+            lastMediaKeyAtMs = now
+            return true
+        }
+
+        fun dispatchCommandToWebView(cmd: String, value: String? = null): Boolean {
+            val act = activeRef?.get() ?: return false
+            if (act.isFinishing || act.isDestroyed || !act.pageReady) return false
+            act.runCommandInWebView(cmd, value)
+            return true
+        }
+    }
 
     private lateinit var webView: WebView
     private lateinit var splashOverlay: LinearLayout
@@ -40,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var loadedUrl = false
+    @Volatile
+    var pageReady = false
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -56,6 +89,8 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeRef = WeakReference(this)
+        volumeControlStream = AudioManager.STREAM_MUSIC
 
         WindowCompat.setDecorFitsSystemWindows(window, true)
         window.statusBarColor = Color.BLACK
@@ -97,7 +132,7 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_NO_CACHE
-                userAgentString = "$userAgentString RiftAndroid/8.2.8"
+                userAgentString = "$userAgentString RiftAndroid/8.2.11"
             }
             addJavascriptInterface(RiftAndroidBridge(), "RiftAndroid")
             webViewClient = object : WebViewClient() {
@@ -119,6 +154,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    pageReady = true
                     splashOverlay.visibility = View.GONE
                 }
             }
@@ -201,6 +237,42 @@ class MainActivity : AppCompatActivity() {
         pollServerReady()
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val cmd = when (event.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_HEADSETHOOK -> "toggle"
+            KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_STOP -> "pause"
+            KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "prev"
+            else -> null
+        }
+        if (cmd != null) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && shouldAcceptMediaKey(event.keyCode)) {
+                runCommandInWebView(cmd, null)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    fun runCommandInWebView(cmd: String, value: String? = null) {
+        mainHandler.post {
+            if (isFinishing || isDestroyed || !pageReady) return@post
+            try {
+                webView.resumeTimers()
+                val safeCmd = JSONObject.quote(cmd)
+                val safeVal = if (value != null) JSONObject.quote(value) else "null"
+                webView.evaluateJavascript(
+                    "window.riftHandleNativeCommand && window.riftHandleNativeCommand($safeCmd, $safeVal);",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun pollServerReady() {
         val port = RiftPlaybackService.serverPort.get()
         if (port > 0) {
@@ -220,6 +292,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pageReady = false
+        if (activeRef?.get() === this) {
+            activeRef = null
+        }
         mainHandler.removeCallbacksAndMessages(null)
         try {
             webView.destroy()

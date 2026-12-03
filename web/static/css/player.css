@@ -3381,3 +3381,50 @@ body.theme-dark .btn-ghost.liked-btn {
     color: var(--text-muted);
     padding: 8px 9px 4px;
 }
+
+
+/* ==============================================================================
+   RIFT v8.2.11 — SMART AUTO-SYNC 2.0 (SECTIONS + TAP-SYNC CALIBRATION)
+   ============================================================================== */
+.ym-lrc-line.is-section {
+    font-size: 13px !important;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: rgba(0, 245, 212, 0.72) !important;
+    padding: 5px 12px;
+    margin: 10px 0 2px;
+    background: transparent !important;
+    text-shadow: none !important;
+}
+body.theme-dark .ym-lrc-line.is-section {
+    color: rgba(230, 232, 238, 0.52) !important;
+}
+.lrc-line.is-section {
+    font-size: 11px !important;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(0, 245, 212, 0.7) !important;
+    background: transparent !important;
+    text-shadow: none !important;
+    margin-top: 8px;
+}
+#btn-tap-sync.sync-on {
+    background: rgba(0, 245, 212, 0.18);
+    border-color: rgba(0, 245, 212, 0.65);
+    color: #00f5d4;
+    box-shadow: 0 0 14px rgba(0, 245, 212, 0.22);
+}
+.ym-stage-lyrics-col.tap-sync-active .ym-lrc-line {
+    opacity: 0.72 !important;
+    filter: none !important;
+    pointer-events: auto !important;
+    transform: none !important;
+    border: 1px dashed rgba(0, 245, 212, 0.18);
+}
+.ym-stage-lyrics-col.tap-sync-active .ym-lrc-line:hover {
+    opacity: 1 !important;
+    background: rgba(0, 245, 212, 0.14);
+    border-color: rgba(0, 245, 212, 0.55);
+}

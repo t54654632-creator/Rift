@@ -1,3 +1,5 @@
+const isAndroidApp = new URLSearchParams(window.location.search).get('android') === '1' || Boolean(window.RiftAndroid);
+if (isAndroidApp) { document.body.classList.add('is-android'); }
 const DEFAULT_COVER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Crect width='120' height='120' fill='%23181822'/%3E%3Ccircle cx='60' cy='60' r='34' fill='none' stroke='%231ed760' stroke-width='3' opacity='0.5'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='%239498ad' font-size='34'%3E%E2%99%AB%3C/text%3E%3C/svg%3E";
 const WAVE_BARS = 64;
 
@@ -75,6 +77,9 @@ const state = {
     lrcOffset: 0,
     lrcIsEstimated: false,
     lrcLoadedDuration: 0,
+    lrcBaseLines: [],
+    lrcTapSyncMode: false,
+    lrcSyncAnchors: [],
     engagedSentForIndex: -1,
     completeSentForIndex: -1,
     trackStartTime: 0,
@@ -542,7 +547,7 @@ async function playIndex(idx, isRetry = false) {
     // Если пользователь переключил предыдущий трек раньше 10 секунд — фиксируем skip для Taste Engine
     if (!isRetry && state.currentIndex >= 0 && state.currentIndex !== idx) {
         const prevT = getCurrentTrack();
-        if (prevT && prevT.source !== 'radio' && audio.currentTime > 0.5 && audio.currentTime < 10 && state.engagedSentForIndex !== state.currentIndex) {
+        if (prevT && prevT.source !== 'radio' && audio.currentTime > 0.5 && audio.currentTime < 15 && state.engagedSentForIndex !== state.currentIndex) {
             sendTasteSignal(prevT, 'skip');
         }
     }
@@ -739,7 +744,7 @@ audio.addEventListener('timeupdate', () => {
             state.engagedSentForIndex = state.currentIndex;
             sendTasteSignal(t, 'engaged');
         }
-        if (state.completeSentForIndex !== state.currentIndex && dur > 20 && cur / dur >= 0.8) {
+        if (state.completeSentForIndex !== state.currentIndex && dur > 20 && cur / dur >= 0.75) {
             state.completeSentForIndex = state.currentIndex;
             sendTasteSignal(t, 'complete');
         }
@@ -957,7 +962,8 @@ volSlider.addEventListener('input', () => {
 });
 
 function updateMediaSession(track) {
-    if (!('mediaSession' in navigator)) return;
+    // На Android медиасессией и щипками наушников (Galaxy Buds 3 / AVRCP) управляет нативный RiftPlaybackService
+    if (isAndroidApp || !('mediaSession' in navigator)) return;
     navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title,
         artist: track.artist,
@@ -2342,6 +2348,7 @@ async function renderHomeView() {
                 <button class="wave-chip ${ws.diversity === 'favorite' ? 'active' : ''}" onclick="quickLaunchWavePreset({diversity:'favorite', station:'user:onyourwave', stationLabel:'Моя волна'})">Любимое</button>
                 <button class="wave-chip ${ws.mood_energy === 'active' ? 'active' : ''}" onclick="quickLaunchWavePreset({mood_energy:'active', station:'user:onyourwave', stationLabel:'Моя волна'})">Бодрое</button>
                 <button class="wave-chip ${ws.mood_energy === 'calm' ? 'active' : ''}" onclick="quickLaunchWavePreset({mood_energy:'calm', station:'user:onyourwave', stationLabel:'Моя волна'})">Спокойное</button>
+                <button class="wave-chip" onclick="loadTasteMixSection(true); launchSmartWave()" title="Собрать свежую пачку треков в Волне">↻ Свежая</button>
                 <button class="wave-chip" onclick="openWaveTunerModal()">Настроить</button>
             </div>
         </div>
@@ -2991,6 +2998,10 @@ function resetLyricOffset() {
             const map = JSON.parse(localStorage.getItem('rift_lrc_offsets') || '{}');
             delete map[t.id];
             localStorage.setItem('rift_lrc_offsets', JSON.stringify(map));
+            const cmap = JSON.parse(localStorage.getItem('rift_lrc_cal_v1') || '{}');
+            delete cmap[t.id];
+            localStorage.setItem('rift_lrc_cal_v1', JSON.stringify(cmap));
+            if (state.lrcBaseLines.length) state.lrcLines = state.lrcBaseLines.map(x => ({ ...x }));
         } catch (e) {}
     }
     state.lrcActiveIdx = -2;
@@ -3052,6 +3063,88 @@ function syncKaraokeLyrics(curTime) {
     }
 }
 
+function applySavedLyricCalibration(trackId, baseLines) {
+    if (!trackId || !Array.isArray(baseLines) || !baseLines.length) return baseLines;
+    try {
+        const map = JSON.parse(localStorage.getItem('rift_lrc_cal_v1') || '{}');
+        const cal = map[trackId];
+        if (cal && typeof cal.scale === 'number' && typeof cal.shift === 'number') {
+            return baseLines.map(ln => ({
+                ...ln,
+                time: Math.max(0, Math.round((ln.time * cal.scale + cal.shift) * 100) / 100),
+            }));
+        }
+    } catch (e) {}
+    return baseLines.map(ln => ({ ...ln }));
+}
+
+function saveLyricCalibration(trackId, scale, shift) {
+    if (!trackId) return;
+    try {
+        const map = JSON.parse(localStorage.getItem('rift_lrc_cal_v1') || '{}');
+        map[trackId] = { scale, shift };
+        const keys = Object.keys(map);
+        if (keys.length > 150) delete map[keys[0]];
+        localStorage.setItem('rift_lrc_cal_v1', JSON.stringify(map));
+    } catch (e) {}
+}
+
+function toggleLyricTapSyncMode(forceOff = false) {
+    state.lrcTapSyncMode = forceOff ? false : !state.lrcTapSyncMode;
+    if (state.lrcTapSyncMode) {
+        state.lrcSyncAnchors = [];
+        toast('Режим подгонки: кликни по строке, которую поют прямо сейчас (2 клика подгонят и темп!)');
+    }
+    const btn = document.getElementById('btn-tap-sync');
+    if (btn) {
+        btn.classList.toggle('sync-on', state.lrcTapSyncMode);
+        btn.textContent = state.lrcTapSyncMode ? '🎯 Кликни строку' : '🎯 Подгон';
+    }
+    document.getElementById('stage-lyrics-col')?.classList.toggle('tap-sync-active', state.lrcTapSyncMode);
+}
+
+function handleLyricLineClick(idx) {
+    const ln = state.lrcLines[idx];
+    if (!ln) return;
+    if (state.lrcTapSyncMode && state.lrcBaseLines.length === state.lrcLines.length) {
+        const nowT = Number(audio.currentTime || 0);
+        const baseT = Number(state.lrcBaseLines[idx].time || 0);
+        state.lrcSyncAnchors = state.lrcSyncAnchors.filter(a => a.idx !== idx);
+        state.lrcSyncAnchors.push({ idx, baseT, nowT });
+        if (state.lrcSyncAnchors.length > 2) state.lrcSyncAnchors.shift();
+
+        let scale = 1.0;
+        let shift = nowT - baseT;
+        if (state.lrcSyncAnchors.length === 2) {
+            const [a1, a2] = state.lrcSyncAnchors;
+            const dBase = a2.baseT - a1.baseT;
+            const dNow = a2.nowT - a1.nowT;
+            if (Math.abs(dBase) >= 2.0 && dBase * dNow > 0) {
+                scale = Math.max(0.55, Math.min(1.65, dNow / dBase));
+                shift = a2.nowT - a2.baseT * scale;
+            }
+        }
+        state.lrcLines = state.lrcBaseLines.map(item => ({
+            ...item,
+            time: Math.max(0, Math.round((item.time * scale + shift) * 100) / 100),
+        }));
+        const curT = getCurrentTrack();
+        if (curT) saveLyricCalibration(curT.id, scale, shift);
+        state.lrcOffset = 0;
+        updateLyricOffsetUi();
+        state.lrcActiveIdx = -2;
+        syncKaraokeLyrics(nowT);
+        if (state.lrcSyncAnchors.length >= 2) {
+            toggleLyricTapSyncMode(true);
+            toast(`Темп и старт откалиброваны (${scale.toFixed(2)}x) ✓`);
+        } else {
+            toast('Строка привязана ✓ Кликни ещё 1 строку позже для точной подгонки темпа или нажми 🎯 снова');
+        }
+        return;
+    }
+    seekToLyric(ln.time);
+}
+
 function seekToLyric(sec) {
     if (!audio.duration || isNaN(audio.duration)) return;
     audio.currentTime = Math.max(0, Math.min(audio.duration, sec));
@@ -3064,6 +3157,7 @@ function renderStageLyricsView(track, data) {
     const col = document.getElementById('stage-lyrics-col');
     if (!col) return;
     col.classList.toggle('reveal-cue', state.lyricRevealMode);
+    col.classList.toggle('tap-sync-active', state.lrcTapSyncMode);
     if (!track) {
         col.innerHTML = '<div class="empty-box" style="margin:auto;"><strong>Включите трек</strong>Текст будет появляться точно в момент вокала.</div>';
         return;
@@ -3073,16 +3167,16 @@ function renderStageLyricsView(track, data) {
         return;
     }
     if (!data || !data.found) {
-        col.innerHTML = `<div class="empty-box" style="margin:auto;"><strong>Текст не найден</strong>Для «${esc(track.title)}» точный текст не найден.<div style="margin-top:12px;"><button class="btn-ghost" onclick="promptManualLyricsSearch()">🔍 Найти текст вручную</button></div></div>`;
+        col.innerHTML = `<div class="empty-box" style="margin:auto;"><strong>Текст не найден</strong>Для «${esc(track.title)}» текст не найден автоматически.<div style="margin-top:12px;"><button class="btn-ghost" onclick="promptManualLyricsSearch()">🌐 Найти текст в интернете</button></div></div>`;
         return;
     }
     if (data.instrumental) {
         col.innerHTML = `<div class="empty-box" style="margin:auto;"><strong>Инструментальный трек</strong>В «${esc(track.title)}» нет вокала.</div>`;
         return;
     }
-    if (data.synced && Array.isArray(data.lines) && data.lines.length) {
-        col.innerHTML = data.lines.map((ln, idx) =>
-            `<div class="ym-lrc-line future" data-idx="${idx}" onclick="seekToLyric(${ln.time})">${esc(ln.text)}</div>`
+    if (data.synced && Array.isArray(state.lrcLines) && state.lrcLines.length) {
+        col.innerHTML = state.lrcLines.map((ln, idx) =>
+            `<div class="ym-lrc-line future ${ln.section ? 'is-section' : ''}" data-idx="${idx}" onclick="handleLyricLineClick(${idx})">${esc(ln.text)}</div>`
         ).join('') + `<div class="lyrics-src" style="padding:18px 16px;">${esc(data.source || 'LRCLIB · Sync')}</div>`;
         state.lrcActiveIdx = -2;
         syncKaraokeLyrics(audio.currentTime || 0);
@@ -3138,8 +3232,12 @@ async function loadLyricsDrawer(track, customQuery = '') {
         state.lrcIsEstimated = Boolean(data.estimated);
         state.lrcLoadedDuration = Math.round(audio.duration || track.duration || 0);
         loadSavedLyricOffset(track.id);
+        toggleLyricTapSyncMode(true);
         if (data.synced && Array.isArray(data.lines) && data.lines.length) {
-            state.lrcLines = data.lines;
+            state.lrcBaseLines = data.lines.map(x => ({ ...x }));
+            state.lrcLines = applySavedLyricCalibration(track.id, state.lrcBaseLines);
+        } else {
+            state.lrcBaseLines = [];
         }
         const pill = document.getElementById('stage-source-pill');
         if (pill && data.source) {
@@ -3164,7 +3262,7 @@ async function loadLyricsDrawer(track, customQuery = '') {
                         <div style="font-size:12.5px;color:var(--text-sub);">${esc(track.artist)}</div>
                     </div>
                     <div class="lrc-stage" id="lrc-stage">
-                        ${data.lines.map((ln, idx) => `<div class="lrc-line" data-idx="${idx}" onclick="seekToLyric(${ln.time})">${esc(ln.text)}</div>`).join('')}
+                        ${state.lrcLines.map((ln, idx) => `<div class="lrc-line ${ln.section ? 'is-section' : ''}" data-idx="${idx}" onclick="handleLyricLineClick(${idx})">${esc(ln.text)}</div>`).join('')}
                     </div>
                 `;
                 state.lrcActiveIdx = -2;
@@ -3805,6 +3903,42 @@ function pushPlayerStateToIsland(force = false) {
     }).catch(() => {});
 }
 
+window.riftHandleNativeCommand = function (cmd, value = null) {
+    const c = String(cmd || '').trim().toLowerCase();
+    if (c === 'toggle') {
+        togglePlay();
+    } else if (c === 'next') {
+        nextTrack();
+    } else if (c === 'prev') {
+        prevTrack();
+    } else if (c === 'play') {
+        if (!audio.src) togglePlay();
+        else if (audio.paused) audio.play().catch(() => {});
+    } else if (c === 'pause') {
+        if (audio && !audio.paused) audio.pause();
+    } else if (c === 'like') {
+        toggleCurrentLike();
+    } else if (c === 'dislike') {
+        toggleCurrentDislike();
+    } else if (c === 'mute') {
+        toggleMute();
+    } else if (c === 'volume' && value != null) {
+        const v = Math.max(0, Math.min(1, Number(value)));
+        audio.muted = v === 0;
+        audio.volume = v;
+        if (v > 0) state.lastVolume = v;
+        volSlider.value = v;
+        syncVolumeIcon();
+        pushPlayerStateToIsland(true);
+    } else if (c === 'seek' && value != null && audio.duration && isFinite(audio.duration)) {
+        const sec = Math.max(0, Math.min(audio.duration, Number(value)));
+        audio.currentTime = sec;
+        paintWaveform(sec / audio.duration);
+        updateTimeLabels(sec, audio.duration);
+        pushPlayerStateToIsland(true);
+    }
+};
+
 async function runIslandCommandLoop() {
     // Event-driven long-polling: спит на сервере до 12 сек без единого лишнего запроса, но срабатывает мгновенно!
     while (true) {
@@ -3813,28 +3947,7 @@ async function runIslandCommandLoop() {
             if (!res.ok) { await new Promise(r => setTimeout(r, 2000)); continue; }
             const data = await res.json();
             for (const item of data.commands || []) {
-                if (item.cmd === 'toggle') togglePlay();
-                else if (item.cmd === 'next') nextTrack();
-                else if (item.cmd === 'prev') prevTrack();
-                else if (item.cmd === 'play') { if (audio && audio.paused) togglePlay(); }
-                else if (item.cmd === 'pause') { if (audio && !audio.paused) togglePlay(); }
-                else if (item.cmd === 'like') toggleCurrentLike();
-                else if (item.cmd === 'dislike') toggleCurrentDislike();
-                else if (item.cmd === 'mute') toggleMute();
-                else if (item.cmd === 'volume' && item.value != null) {
-                    const v = Math.max(0, Math.min(1, Number(item.value)));
-                    audio.muted = v === 0;
-                    audio.volume = v;
-                    if (v > 0) state.lastVolume = v;
-                    volSlider.value = v;
-                    syncVolumeIcon();
-                    pushPlayerStateToIsland(true);
-                }
-                else if (item.cmd === 'seek' && item.value != null && audio.duration) {
-                    audio.currentTime = Math.max(0, Math.min(audio.duration, Number(item.value)));
-                    paintWaveform(audio.currentTime / audio.duration);
-                    pushPlayerStateToIsland(true);
-                }
+                window.riftHandleNativeCommand(item.cmd, item.value != null ? item.value : null);
             }
         } catch (e) {
             await new Promise(r => setTimeout(r, 2000));
@@ -3864,6 +3977,7 @@ document.addEventListener('visibilitychange', () => {
     else if (!audio.paused && !isPerfMode()) startSmoothProgressLoop();
 });
 
+audio.addEventListener('play', () => pushPlayerStateToIsland(true));
 audio.addEventListener('playing', () => pushPlayerStateToIsland(true));
 audio.addEventListener('pause', () => pushPlayerStateToIsland(true));
 audio.addEventListener('seeked', () => pushPlayerStateToIsland(true));
@@ -3934,10 +4048,7 @@ initFallbackBanner();
 // ==============================================================================
 // ANDROID APK BRIDGE (WebView + Native MediaSession + Back Button)
 // ==============================================================================
-const isAndroidApp = new URLSearchParams(window.location.search).get('android') === '1' || Boolean(window.RiftAndroid);
-if (isAndroidApp) {
-    document.body.classList.add('is-android');
-}
+// isAndroidApp initialized at top of file
 
 window.riftHandleBack = function () {
     const openModals = ['modal-custom-cover', 'modal-import-url', 'modal-wifi-sync', 'modal-wave-tuner', 'modal-settings', 'modal-eq', 'modal-add-pl', 'modal-create-pl'];

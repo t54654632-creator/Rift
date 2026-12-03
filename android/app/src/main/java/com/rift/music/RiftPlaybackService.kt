@@ -12,14 +12,19 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
@@ -55,6 +60,7 @@ class RiftPlaybackService : Service() {
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val artExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var audioManager: AudioManager
@@ -73,6 +79,7 @@ class RiftPlaybackService : Service() {
     private var pausedByCallMode: Boolean = false
     private var noisyRegistered: Boolean = false
     private var modeListener: Any? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -88,6 +95,7 @@ class RiftPlaybackService : Service() {
         createNotificationChannel()
         initMediaSession()
         registerNoisyReceiver()
+        registerAudioDeviceCallback()
         registerCallModeListener()
         startForegroundSafe(buildNotification())
         bootPythonServerAsync()
@@ -95,6 +103,12 @@ class RiftPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent != null) {
+            if (intent.action == Intent.ACTION_MEDIA_BUTTON) {
+                if (!handleMediaButtonIntent(intent)) {
+                    MediaButtonReceiver.handleIntent(mediaSession, intent)
+                }
+                return START_STICKY
+            }
             MediaButtonReceiver.handleIntent(mediaSession, intent)
             when (intent.action) {
                 ACTION_CMD_PREV -> dispatchCommand("prev")
@@ -126,6 +140,10 @@ class RiftPlaybackService : Service() {
                             fetchCoverArtAsync(newCover)
                         }
                     }
+                    // Гарантируем, что MediaSession активна при воспроизведении (для Galaxy Buds 3 / AVRCP)
+                    if (curPlaying && !mediaSession.isActive) {
+                        mediaSession.isActive = true
+                    }
                     // Не запрашиваем AudioFocus вручную (его уже держит WebView <audio>),
                     // проверяем только активный звонок.
                     if (curPlaying && !wasPlaying && isCallAudioMode()) {
@@ -150,6 +168,7 @@ class RiftPlaybackService : Service() {
 
     override fun onDestroy() {
         unregisterNoisyReceiver()
+        unregisterAudioDeviceCallback()
         unregisterCallModeListener()
         releaseWakeLock()
         try {
@@ -170,6 +189,58 @@ class RiftPlaybackService : Service() {
         super.onDestroy()
     }
 
+    private fun isHeadsetOrBluetoothDevice(type: Int): Boolean {
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun registerAudioDeviceCallback() {
+        if (audioDeviceCallback != null) return
+        try {
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                    if (!curPlaying) return
+                    val headsetRemoved = removedDevices.any { it.isSink && isHeadsetOrBluetoothDevice(it.type) }
+                    if (headsetRemoved) {
+                        val stillConnected = try {
+                            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                                .any { isHeadsetOrBluetoothDevice(it.type) }
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (!stillConnected) {
+                            dispatchCommand("pause")
+                        }
+                    }
+                }
+            }
+            audioManager.registerAudioDeviceCallback(cb, mainHandler)
+            audioDeviceCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterAudioDeviceCallback() {
+        try {
+            audioDeviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) }
+        } catch (_: Exception) {
+        }
+        audioDeviceCallback = null
+    }
+
     private fun isCallAudioMode(): Boolean {
         val m = try {
             audioManager.mode
@@ -186,7 +257,7 @@ class RiftPlaybackService : Service() {
         try {
             val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(noisyReceiver, filter, Context.RECEIVER_EXPORTED)
             } else {
                 registerReceiver(noisyReceiver, filter)
             }
@@ -265,7 +336,12 @@ class RiftPlaybackService : Service() {
         }
     }
 
-    private fun dispatchCommand(cmd: String) {
+    private fun dispatchCommand(cmd: String, value: String? = null) {
+        // 1. Мгновенная прямая доставка в WebView (работает за ~2мс даже при выключенном экране!)
+        if (MainActivity.dispatchCommandToWebView(cmd, value)) {
+            return
+        }
+        // 2. Резервный путь через очередь Python (если Activity пересоздаётся)
         bgExecutor.execute {
             try {
                 if (Python.isStarted()) {
@@ -276,9 +352,60 @@ class RiftPlaybackService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun extractKeyEvent(intent: Intent?): KeyEvent? {
+        if (intent == null) return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+        }
+    }
+
+    private fun handleMediaButtonIntent(mediaButtonEvent: Intent?): Boolean {
+        val event = extractKeyEvent(mediaButtonEvent) ?: return false
+        val cmd = when (event.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_HEADSETHOOK -> "toggle"
+            KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_STOP -> "pause"
+            KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "prev"
+            else -> return false
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && MainActivity.shouldAcceptMediaKey(event.keyCode)) {
+            pausedByCallMode = false
+            dispatchCommand(cmd)
+        }
+        return true
+    }
+
+    @Suppress("DEPRECATION")
     private fun initMediaSession() {
+        val mbIntent = Intent(Intent.ACTION_MEDIA_BUTTON).setClass(this, RiftPlaybackService::class.java)
+        val mbPi = PendingIntent.getService(
+            this,
+            99,
+            mbIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         mediaSession = MediaSessionCompat(this, "RiftMediaSession").apply {
+            setFlags(
+                MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or
+                    MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+            )
+            setPlaybackToLocal(AudioManager.STREAM_MUSIC)
+            setMediaButtonReceiver(mbPi)
             setCallback(object : MediaSessionCompat.Callback() {
+                override fun onMediaButtonEvent(mediaButtonEvent: Intent?): Boolean {
+                    if (handleMediaButtonIntent(mediaButtonEvent)) {
+                        return true
+                    }
+                    return super.onMediaButtonEvent(mediaButtonEvent)
+                }
+
                 override fun onPlay() {
                     pausedByCallMode = false
                     dispatchCommand("play")
@@ -297,8 +424,12 @@ class RiftPlaybackService : Service() {
                     dispatchCommand("prev")
                 }
 
+                override fun onSeekTo(pos: Long) {
+                    dispatchCommand("seek", (pos / 1000.0).toString())
+                }
+
                 override fun onStop() {
-                    stopCleanly()
+                    dispatchCommand("pause")
                 }
 
                 override fun onCustomAction(action: String?, extras: Bundle?) {
@@ -307,7 +438,7 @@ class RiftPlaybackService : Service() {
                         CUSTOM_ACTION_DISLIKE -> dispatchCommand("dislike")
                     }
                 }
-            })
+            }, mainHandler)
             isActive = true
         }
         updateMediaSessionState()
@@ -324,6 +455,7 @@ class RiftPlaybackService : Service() {
             PlaybackStateCompat.ACTION_PLAY_PAUSE or
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackStateCompat.ACTION_SEEK_TO or
             PlaybackStateCompat.ACTION_STOP
 
         val likeIcon = if (curLiked) {
@@ -382,7 +514,7 @@ class RiftPlaybackService : Service() {
                 conn.connectTimeout = 5000
                 conn.readTimeout = 6000
                 conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.8")
+                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.11")
                 if (conn.responseCode == 200) {
                     conn.inputStream.use { stream ->
                         val bmp = BitmapFactory.decodeStream(stream)

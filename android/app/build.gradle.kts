@@ -12,8 +12,8 @@ android {
         applicationId = "com.rift.music"
         minSdk = 24
         targetSdk = 35
-        versionCode = 828
-        versionName = "8.2.8"
+        versionCode = 831
+        versionName = "8.2.11"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

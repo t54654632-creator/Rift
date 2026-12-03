@@ -9,7 +9,9 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import html as _html
 import json
+import math
 import os
 import random
 import re
@@ -721,6 +723,37 @@ def record_taste_signal(track: dict, event_type: str) -> None:
             """
         )
 
+    # Живой фидбэк в Ротор Яндекс Музыки (чтобы Моя волна ЯМ адаптировалась прямо на лету!)
+    if tid.startswith("ym_") and event_type in ("complete", "skip", "like", "dislike"):
+        raw_ym_id = tid[3:].strip()
+        if raw_ym_id:
+            def _send_ym_rotor_fb():
+                try:
+                    c = get_ym_client()
+                    if not c:
+                        return
+                    fb_type = {
+                        "complete": "trackFinished",
+                        "skip": "skip",
+                        "like": "like",
+                        "dislike": "dislike",
+                    }.get(event_type)
+                    if not fb_type:
+                        return
+                    if hasattr(c, "rotor_station_feedback"):
+                        c.rotor_station_feedback(
+                            station="user:onyourwave",
+                            type_=fb_type,
+                            track_id=raw_ym_id,
+                            total_played_seconds=15.0 if event_type == "skip" else 180.0,
+                        )
+                except Exception as _exc:
+                    log.debug("YM rotor feedback skipped: %s", _exc)
+            try:
+                _prefetch_pool.submit(_send_ym_rotor_fb)
+            except Exception:
+                pass
+
 
 def compute_taste_profile() -> dict:
     now = time.time()
@@ -827,11 +860,27 @@ def compute_taste_profile() -> dict:
             ).fetchall()
             related_pairs = [dict(r) for r in pair_rows]
 
+        neg_artist_rows = conn.execute(
+            """
+            SELECT artist_norm, SUM(score) AS total_score,
+                   SUM(CASE WHEN event_type IN ('skip', 'dislike') THEN 1 ELSE 0 END) AS neg_cnt
+            FROM taste_signals
+            WHERE created_at > ?
+            GROUP BY artist_norm
+            HAVING total_score <= -3.0 OR neg_cnt >= 3
+            """,
+            (recent_cut,),
+        ).fetchall()
+
+        liked_id_rows = conn.execute("SELECT track_id FROM likes").fetchall()
+
     return {
         "top_artists": [
             {"norm": r["artist_norm"], "name": r["display"], "score": round(r["total_score"], 1)}
             for r in artist_rows
         ],
+        "disliked_artists": {str(r["artist_norm"]) for r in neg_artist_rows if r["artist_norm"]},
+        "liked_ids": {str(r["track_id"]) for r in liked_id_rows if r["track_id"]},
         "session_tracks": session_list,
         "seed_tracks": [dict(r) for r in seed_rows],
         "skipped_ids": {r["track_id"] for r in skipped_rows},
@@ -842,7 +891,36 @@ def compute_taste_profile() -> dict:
 
 
 _wave_recent_lock = threading.Lock()
-_wave_recent_ids: deque[str] = deque(maxlen=160)
+_wave_recent_ids: deque[str] = deque(maxlen=220)
+_wave_recent_artists: deque[str] = deque(maxlen=45)
+_CYRILLIC_RE = re.compile(r"[а-яё]", re.I)
+_WAVE_TITLE_STRIP_RE = re.compile(
+    r"\s*[\(\[](?:feat\.?|ft\.?|prod\.?|official|audio|video|lyrics?|sped\s*up|speed\s*up|"
+    r"slowed|reverb|nightcore|remix|edit|live|remaster|explicit|clean)[^\)\]]*[\)\]]",
+    re.I,
+)
+
+
+def _wave_track_fingerprint(artist: str, title: str) -> str:
+    """Кросс-платформенный отпечаток трека (чтобы один и тот же трек не дублировался из ЯМ + YTM + SC)."""
+    an = normalize_artist_key(artist or "")
+    t = _WAVE_TITLE_STRIP_RE.sub("", str(title or "")).lower().replace("ё", "е")
+    t = re.sub(r"\b(?:feat\.?|ft\.?)\s+.*$", "", t, flags=re.I)
+    t = re.sub(r"[^a-zа-я0-9]+", "", t)
+    return f"{an}:{t}" if (an or t) else ""
+
+
+def _matches_language_filter(track: dict, language: str) -> bool:
+    lang = str(language or "any").strip().lower()
+    if lang in ("", "any", "all"):
+        return True
+    sample = f"{track.get('artist') or ''} {track.get('title') or ''}"
+    has_cyr = bool(_CYRILLIC_RE.search(sample))
+    if lang == "russian":
+        return has_cyr
+    if lang == "not-russian":
+        return not has_cyr
+    return True
 
 
 def _get_recent_wave_and_history_ids(hist_limit: int = 35) -> set[str]:
@@ -863,6 +941,11 @@ def _get_recent_wave_and_history_ids(hist_limit: int = 35) -> set[str]:
     return recent
 
 
+def _get_recent_wave_artists() -> set[str]:
+    with _wave_recent_lock:
+        return set(_wave_recent_artists)
+
+
 def _remember_wave_served(tracks: list[dict]) -> None:
     if not tracks:
         return
@@ -871,6 +954,191 @@ def _remember_wave_served(tracks: list[dict]) -> None:
             tid = str(t.get("id") or "").strip()
             if tid:
                 _wave_recent_ids.append(tid)
+            an = normalize_artist_key(t.get("artist") or "")
+            if an:
+                _wave_recent_artists.append(an)
+
+
+def _score_wave_candidate(
+    t: dict,
+    profile: dict,
+    diversity: str = "default",
+    mood_energy: str = "all",
+    language: str = "any",
+    recent_artists: set[str] | None = None,
+) -> float:
+    """Оценивает кандидата для Волны 2.0 с учётом вкуса, ко-оккуренса артистов, настроения, языка и кулдауна."""
+    tid = str(t.get("id") or "")
+    anorm = normalize_artist_key(t.get("artist") or "")
+    affinity_map = {a["norm"]: float(a["score"]) for a in (profile.get("top_artists") or [])}
+    liked_ids = profile.get("liked_ids") or set()
+    disliked_artists = profile.get("disliked_artists") or set()
+
+    # Ко-оккуренс-бонус (артисты, которых часто слушали в одной сессии с любимыми)
+    pair_bonus = 0.0
+    for pr in profile.get("related_pairs") or []:
+        if pr.get("artist_a") == anorm or pr.get("artist_b") == anorm:
+            pair_bonus = max(pair_bonus, min(10.0, float(pr.get("weight") or 1.0) * 1.4))
+
+    score = 15.0 + pair_bonus + random.uniform(0.0, 5.5)
+
+    # Жёсткий штраф за артистов, которых пользователь стабильно скипает/дизлайкает
+    if anorm and anorm in disliked_artists:
+        score -= 45.0
+
+    # Кулдаун на артистов, которые только что играли в прошлой пачке Волны
+    if recent_artists and anorm in recent_artists:
+        score -= 10.5
+
+    aff = affinity_map.get(anorm, 0.0)
+    is_known = aff > 0.5 or tid in liked_ids
+
+    if diversity == "discover":
+        score += 14.0 if not is_known else -11.0
+        if tid in liked_ids:
+            score -= 18.0
+    elif diversity == "favorite":
+        score += min(24.0, aff * 2.2) + (16.0 if tid in liked_ids else 0.0)
+    elif diversity == "popular":
+        score += min(12.0, aff * 0.8) + (5.0 if t.get("source") == "ym" else 0.0)
+    else:
+        # Баланс: знакомые артисты + свежие открытия
+        score += min(16.0, aff * 1.1) + (5.5 if not is_known else 0.0)
+
+    # Приоритет качества потока (ЯМ 320k чуть выше при прочих равных)
+    if t.get("source") == "ym":
+        score += 4.0
+
+    # Фильтр языка (особенно важен для YTM / SoundCloud)
+    if not _matches_language_filter(t, language):
+        score -= 36.0
+
+    # Лёгкие эвристики настроения по метаданным трека (для не-ЯМ треков)
+    ttl_low = str(t.get("title") or "").lower()
+    dur = int(t.get("duration") or 0)
+    if mood_energy == "active":
+        if any(k in ttl_low for k in ("phonk", "remix", "sped", "club", "bass", "hard", "rave", "trap", "drill")):
+            score += 6.0
+        if any(k in ttl_low for k in ("acoustic", "lullaby", "ambient", "slowed", "piano")):
+            score -= 7.0
+    elif mood_energy == "calm":
+        if any(k in ttl_low for k in ("chill", "lo-fi", "lofi", "ambient", "acoustic", "piano", "slowed", "night")):
+            score += 7.0
+        if any(k in ttl_low for k in ("phonk", "hardstyle", "metal", "drill", "scream")):
+            score -= 8.0
+    elif mood_energy == "sad":
+        if any(k in ttl_low for k in ("sad", "cry", "alone", "pain", "груст", "боль", "тоск", "slowed", "acoustic")):
+            score += 7.0
+    elif mood_energy == "fun":
+        if any(k in ttl_low for k in ("dance", "party", "summer", "pop", "disco", "funk", "vibe")):
+            score += 6.0
+    if dur > 540:  # Отсеиваем слишком длинные 10+ мин миксы/подкасты из Волны
+        score -= 22.0
+
+    return score
+
+
+def _select_wave_flow(
+    candidates: list[dict],
+    profile: dict,
+    limit: int,
+    diversity: str = "default",
+    mood_energy: str = "all",
+    language: str = "any",
+    max_per_artist: int = 1,
+) -> list[dict]:
+    """Отбирает треки с лучшим рейтингом и выстраивает плавный поток без дублей и подряд идущих артистов."""
+    recent_artists = _get_recent_wave_artists()
+    disliked_artists = profile.get("disliked_artists") or set()
+
+    scored_items: list[tuple[float, dict]] = []
+    seen_ids: set[str] = set()
+    seen_fps: set[str] = set()
+
+    for t in candidates or []:
+        if not t or not t.get("id"):
+            continue
+        tid = str(t["id"])
+        if tid in seen_ids:
+            continue
+        fp = _wave_track_fingerprint(t.get("artist") or "", t.get("title") or "")
+        if fp and fp in seen_fps:
+            continue
+        seen_ids.add(tid)
+        if fp:
+            seen_fps.add(fp)
+        sc = _score_wave_candidate(t, profile, diversity, mood_energy, language, recent_artists)
+        scored_items.append((sc, t))
+
+    scored_items.sort(key=lambda kv: kv[0], reverse=True)
+
+    # Строгий проход: без disliked_artists и с лимитом на артиста
+    selected: list[dict] = []
+    artist_counts: dict[str, int] = {}
+    overflow: list[dict] = []
+
+    for sc, t in scored_items:
+        an = normalize_artist_key(t.get("artist") or "")
+        if an and an in disliked_artists:
+            continue
+        if an and artist_counts.get(an, 0) >= max_per_artist:
+            overflow.append(t)
+            continue
+        if language in ("russian", "not-russian") and not _matches_language_filter(t, language):
+            overflow.append(t)
+            continue
+        selected.append(t)
+        if an:
+            artist_counts[an] = artist_counts.get(an, 0) + 1
+        if len(selected) >= limit:
+            break
+
+    # Мягкий добор из overflow, если строгий отбор дал меньше limit
+    if len(selected) < limit:
+        for t in overflow:
+            an = normalize_artist_key(t.get("artist") or "")
+            if an and artist_counts.get(an, 0) >= max(max_per_artist + 1, 2):
+                continue
+            selected.append(t)
+            if an:
+                artist_counts[an] = artist_counts.get(an, 0) + 1
+            if len(selected) >= limit:
+                break
+
+    # Лёгкое перемешивание внутри верхнего/среднего эшелонов (топ-3 остаётся в начале, но не в одном порядке)
+    if len(selected) > 4:
+        head = selected[:4]
+        tail = selected[4:]
+        random.shuffle(head)
+        random.shuffle(tail)
+        selected = head + tail
+
+    # Гарантируем, что два трека одного артиста не идут подряд
+    for i in range(1, len(selected)):
+        prev_a = normalize_artist_key(selected[i - 1].get("artist") or "")
+        cur_a = normalize_artist_key(selected[i].get("artist") or "")
+        if prev_a and prev_a == cur_a:
+            for j in range(i + 1, len(selected)):
+                if normalize_artist_key(selected[j].get("artist") or "") != prev_a:
+                    selected[i], selected[j] = selected[j], selected[i]
+                    break
+
+    return selected[:limit]
+
+
+def _mood_query_keywords(mood_energy: str, language: str) -> str:
+    mood_map = {
+        "active": "energetic upbeat hits",
+        "calm": "chill calm atmospheric",
+        "sad": "sad emotional melancholy",
+        "fun": "dance party upbeat pop",
+    }
+    lang_map = {
+        "russian": "русская музыка",
+        "not-russian": "english global",
+    }
+    parts = [mood_map.get(mood_energy, ""), lang_map.get(language, "")]
+    return " ".join(p for p in parts if p).strip()
 
 
 def build_smart_recommendations(
@@ -882,16 +1150,13 @@ def build_smart_recommendations(
     force_fresh: bool = False,
 ) -> dict:
     profile = compute_taste_profile()
-    recent_served = _get_recent_wave_and_history_ids(hist_limit=40 if force_fresh else 24)
+    recent_served = _get_recent_wave_and_history_ids(hist_limit=45 if force_fresh else 28)
     hard_excluded = set(profile["skipped_ids"])
     if exclude_ids:
         hard_excluded |= set(exclude_ids)
     excluded = hard_excluded | recent_served
 
     top_artists = profile["top_artists"]
-    affinity_map = {a["norm"]: float(a["score"]) for a in top_artists}
-
-    # Дедупликация имён артистов в плашке вайба
     vibe_seen: set[str] = set()
     vibe_names: list[str] = []
     for a in top_artists:
@@ -903,10 +1168,9 @@ def build_smart_recommendations(
         if len(vibe_names) >= 4:
             break
 
-    # Собираем разнообразный пул из ЯМ + YTM + SoundCloud (чтобы не застревать на одних и тех же 4 артистах)
     combined_pool: list[dict] = []
     seen_ids: set[str] = set(excluded)
-    seen_titles: set[str] = set()
+    seen_fps: set[str] = set()
 
     def _add_candidate(t: dict) -> bool:
         if not t or not t.get("id"):
@@ -914,34 +1178,34 @@ def build_smart_recommendations(
         tid = str(t["id"])
         if tid in seen_ids or tid in hard_excluded:
             return False
-        tkey = re.sub(r"\s+", " ", f"{normalize_artist_key(t.get('artist', ''))}:{str(t.get('title') or '').lower().strip()}")
-        if tkey in seen_titles:
+        fp = _wave_track_fingerprint(t.get("artist") or "", t.get("title") or "")
+        if fp and fp in seen_fps:
             return False
         seen_ids.add(tid)
-        seen_titles.add(tkey)
+        if fp:
+            seen_fps.add(fp)
         combined_pool.append(t)
         return True
 
-    # 1. Яндекс Музыка: запрашиваем больше треков + при нехватке свежих переключаемся на discover / случайный seed из лайков
+    # 1. Яндекс Музыка: основная Моя волна + добор по случайным любимым трекам
     ym_client = get_ym_client()
     if ym_client is not None:
         ym_div = "discover" if (force_fresh and diversity == "default") else diversity
         ym_tracks = fetch_ym_station_batch(
             ym_client,
             station="user:onyourwave",
-            limit=max(limit * 2, 20),
+            limit=max(limit * 2, 22),
             excluded=excluded,
             diversity=ym_div,
             mood_energy=mood_energy,
             language=language,
             max_per_artist=1,
         )
-        random.shuffle(ym_tracks)
         for t in ym_tracks:
             _add_candidate(t)
 
-        # Добираем свежие треки по случайному треку/артисту из лайков или истории (расширяем круг артистов!)
-        if len(combined_pool) < limit:
+        # Всегда добавляем 1–2 свежих seed-ветки из лайков/истории, чтобы Волна шире дышала
+        if len(combined_pool) < limit + 6:
             try:
                 with get_db() as conn:
                     seed_rows = conn.execute(
@@ -953,7 +1217,7 @@ def build_smart_recommendations(
                         """
                     ).fetchall()
                 for sr in seed_rows:
-                    if len(combined_pool) >= limit + 4:
+                    if len(combined_pool) >= limit + 10:
                         break
                     ym_num = resolve_ym_track_id_for_wave(ym_client, sr["id"], sr["title"], sr["artist"])
                     if ym_num:
@@ -962,18 +1226,17 @@ def build_smart_recommendations(
                             station=f"track:{ym_num}",
                             limit=8,
                             excluded=seen_ids,
-                            diversity="discover",
+                            diversity="discover" if diversity != "favorite" else "default",
                             mood_energy=mood_energy,
                             language=language,
                             max_per_artist=1,
                         )
-                        random.shuffle(extra_ym)
                         for t in extra_ym:
                             _add_candidate(t)
             except Exception as _exc:
                 log.debug("Extra YM seed wave error: %s", _exc)
 
-    # 2. Подмешиваем свежие треки из SoundCloud / YouTube Music по истории и лайкам, чтобы волна была реально разной
+    # 2. Подмешиваем свежие треки из SoundCloud / YouTube Music по истории, лайкам и сессии
     seed_candidates = list(profile["session_tracks"][:4]) + list(profile["seed_tracks"][:6])
     random.shuffle(seed_candidates)
     seen_seed_ids: set[str] = set()
@@ -987,21 +1250,19 @@ def build_smart_recommendations(
         if len(chosen_seeds) >= 3:
             break
 
-    # Если есть SoundCloud-треки в сессии — подмешиваем похожие из SoundCloud
+    # SoundCloud related — подмешиваем похожие, если пользователь слушает SC
     for sd in chosen_seeds:
         if str(sd.get("track_id") or "").startswith("sc_"):
             try:
-                sc_rel = fetch_sc_related_tracks(str(sd["track_id"])[3:], limit=6, excluded=seen_ids)
-                random.shuffle(sc_rel)
-                for t in sc_rel[:4]:
+                sc_rel = fetch_sc_related_tracks(str(sd["track_id"])[3:], limit=8, excluded=seen_ids)
+                for t in sc_rel:
                     _add_candidate(t)
             except Exception as _exc:
                 log.debug("SC related mix error: %s", _exc)
 
-    # Если треков всё ещё меньше limit (или ЯМ не подключена) — добираем из YouTube Music Radio
-    if len(combined_pool) < limit and chosen_seeds:
+    # YouTube Music Radio — добираем, если ЯМ нет или пул ещё меньше нужного
+    if len(combined_pool) < limit + 4 and chosen_seeds:
         ytm = get_ytm()
-        known_artists = {a["norm"] for a in top_artists}
 
         def _fetch_seed(seed_item: dict) -> list[dict]:
             out = []
@@ -1020,30 +1281,37 @@ def build_smart_recommendations(
             return out
 
         futures = [_search_pool.submit(_fetch_seed, sd) for sd in chosen_seeds]
-        ytm_scored: list[tuple[dict, float]] = []
         for fut in futures:
             try:
                 for t in fut.result(timeout=10):
-                    if t["id"] in seen_ids or t["id"] in hard_excluded:
-                        continue
-                    anorm = normalize_artist_key(t["artist"])
-                    # Бонус новым артистам, чтобы не крутились одни и те же
-                    novelty = 6.0 if anorm not in known_artists else 0.0
-                    rank = 8.0 + novelty + affinity_map.get(anorm, 0.0) * 0.4 + random.uniform(0, 7.0)
-                    ytm_scored.append((t, rank))
+                    _add_candidate(t)
             except Exception as _exc:
                 log.debug("YTM future error: %s", _exc)
-        ytm_scored.sort(key=lambda kv: kv[1], reverse=True)
-        for t, _ in ytm_scored:
-            _add_candidate(t)
-            if len(combined_pool) >= limit * 2:
-                break
 
-    # Строго не больше 1 трека на артиста в подборке + перемешиваем
-    random.shuffle(combined_pool)
-    result_tracks = enforce_artist_variety(combined_pool, max_per_artist=1, limit=limit)
+    # Если выбран конкретный mood/language и пул всё ещё мал — точечный поисковый добор в YTM
+    if len(combined_pool) < limit:
+        mq = _mood_query_keywords(mood_energy, language)
+        anchor_artist = vibe_names[0] if vibe_names else ""
+        q_extra = f"{anchor_artist} {mq}".strip() or "new music hits mix"
+        try:
+            for it in get_ytm().search(q_extra, filter="songs", limit=18) or []:
+                t = normalize_ytm_track(it)
+                if t:
+                    _add_candidate(t)
+        except Exception as _exc:
+            log.debug("Wave mood search fallback error: %s", _exc)
 
-    # Мягкий фолбэк: если история слишком маленькая и жёсткий фильтр отсёк всё — ослабляем фильтр recent_served
+    result_tracks = _select_wave_flow(
+        combined_pool,
+        profile=profile,
+        limit=limit,
+        diversity=diversity,
+        mood_energy=mood_energy,
+        language=language,
+        max_per_artist=1,
+    )
+
+    # Мягкий фолбэк, если история маленькая и жёсткий фильтр отсёк всё
     if len(result_tracks) < max(4, limit // 2) and ym_client is not None:
         fallback_ym = fetch_ym_station_batch(
             ym_client,
@@ -1055,8 +1323,15 @@ def build_smart_recommendations(
             language=language,
             max_per_artist=1,
         )
-        random.shuffle(fallback_ym)
-        result_tracks = enforce_artist_variety(result_tracks + fallback_ym, max_per_artist=1, limit=limit)
+        result_tracks = _select_wave_flow(
+            result_tracks + fallback_ym,
+            profile=profile,
+            limit=limit,
+            diversity=diversity,
+            mood_energy=mood_energy,
+            language=language,
+            max_per_artist=1,
+        )
 
     save_tracks_bulk(result_tracks)
     _remember_wave_served(result_tracks)
@@ -1117,12 +1392,17 @@ def api_ym_wave():
         queue = queue[3:]
     limit = min(25, max(5, int(request.args.get("limit", 10))))
     exclude_raw = request.args.get("exclude", "").strip()
-    excluded = {x.strip() for x in exclude_raw.split(",") if x.strip()} | _get_recent_wave_and_history_ids(hist_limit=25)
+    profile = compute_taste_profile()
+    excluded = (
+        {x.strip() for x in exclude_raw.split(",") if x.strip()}
+        | set(profile["skipped_ids"])
+        | _get_recent_wave_and_history_ids(hist_limit=25)
+    )
     try:
-        tracks = fetch_ym_station_batch(
+        raw_tracks = fetch_ym_station_batch(
             client,
             station=station,
-            limit=limit,
+            limit=min(30, max(limit * 2, 18)),
             excluded=excluded,
             queue=queue or None,
             diversity=diversity,
@@ -1130,7 +1410,35 @@ def api_ym_wave():
             language=language,
             max_per_artist=1,
         )
-        random.shuffle(tracks)
+        tracks = _select_wave_flow(
+            raw_tracks,
+            profile=profile,
+            limit=limit,
+            diversity=diversity,
+            mood_energy=mood_energy,
+            language=language,
+            max_per_artist=1,
+        )
+        # Если ЯМ вернула мало свежих треков — добираем умной кросс-платформенной волной
+        if len(tracks) < max(5, limit - 2) and station == "user:onyourwave":
+            extra = build_smart_recommendations(
+                limit=limit - len(tracks),
+                exclude_ids=excluded | {t["id"] for t in tracks},
+                diversity=diversity,
+                mood_energy=mood_energy,
+                language=language,
+                force_fresh=True,
+            ).get("tracks") or []
+            tracks = _select_wave_flow(
+                tracks + extra,
+                profile=profile,
+                limit=limit,
+                diversity=diversity,
+                mood_energy=mood_energy,
+                language=language,
+                max_per_artist=1,
+            )
+        save_tracks_bulk(tracks)
         _remember_wave_served(tracks)
         return jsonify(
             {
@@ -1772,6 +2080,209 @@ def api_home():
     return jsonify(payload)
 
 
+
+_ARTIST_CLONE_MARKER_RE = re.compile(
+    r"\b("
+    r"archive|archived|архив|архивы|"
+    r"repost|reposts|репост|репосты|"
+    r"reupload|reuploads|reup|перезалив|перезаливы|"
+    r"leak|leaks|слив|сливы|unreleased|невышедшее|"
+    r"fan|fans|fanpage|fanclub|фан|фанклуб|фанаты|"
+    r"sped\s*up|speed\s*up|slowed|reverb|nightcore|8d|"
+    r"lyrics|lyric|текст|тексты|karaoke|караоке|"
+    r"tribute|cover|covers|кавер|каверы|"
+    r"type\s*beat|type\s*beats|beats|instrumental|минус|минуса|"
+    r"unofficial|backup|резерв|резервный|clone|клон|fake|фейк|"
+    r"clips|shorts|edit|edits|эдит|эдиты|highlights|"
+    r"mp3|wav|vault|stash|dump|dumps|twink|твинк|rare|exclusive|"
+    r"playlist|плейлист|hits|хиты|best"
+    r")\b",
+    re.I,
+)
+
+_ARTIST_STRIP_TAG_RE = re.compile(
+    r"[\(\[\{][^\)\]\}]*(?:official|офиц|archive|архив|fan|фан|music|vevo|topic|тема|"
+    r"repost|reupload|leak|слив|sped|slowed|backup|live|tv|channel|prod|beats|remix|cover|tribute|mp3)[^\)\]\}]*[\)\]\}]",
+    re.I,
+)
+
+_ARTIST_STRIP_SUFFIX_RE = re.compile(
+    r"(?:[\s\-_•·|/.]+(?:"
+    r"official|официальный|офиц|"
+    r"music|музыка|vevo|topic|тема|"
+    r"archive|archived|архив|"
+    r"repost|reposts|репост|reupload|reup|перезалив|"
+    r"leak|leaks|слив|сливы|unreleased|"
+    r"fan|fans|fanpage|фан|club|клуб|"
+    r"sped\s*up|speed\s*up|slowed|reverb|nightcore|"
+    r"lyrics|текст|karaoke|караоке|tribute|cover|"
+    r"channel|канал|tv|live|clips|shorts|radio|daily|news|backup|резерв|"
+    r"records|rec|hq|hd|mp3|wav|songs|tracks|треки|песни|audio|аудио|"
+    r"vault|stash|dump|dumps|twink|твинк|"
+    r"2\.0|2|3|0|00|01|1|202\d"
+    r"))+\s*$",
+    re.I,
+)
+
+_ARTIST_HOMOGLYPH_MAP = str.maketrans({
+    "ё": "е",
+    "а": "a", "в": "b", "с": "c", "е": "e", "н": "h",
+    "і": "i", "к": "k", "м": "m", "о": "o", "р": "p",
+    "т": "t", "х": "x", "у": "y",
+})
+
+
+def _artist_skeleton(name: str, strip_suffixes: bool = True) -> str:
+    s = str(name or "").strip().lower().replace("ё", "е")
+    if strip_suffixes:
+        s = _ARTIST_STRIP_TAG_RE.sub(" ", s)
+        for _ in range(3):
+            s2 = _ARTIST_STRIP_SUFFIX_RE.sub("", s).strip()
+            if s2 == s or len(re.sub(r"[^a-zа-я0-9]", "", s2)) < 2:
+                break
+            s = s2
+    s = s.translate(_ARTIST_HOMOGLYPH_MAP)
+    return re.sub(r"[^a-zа-я0-9]+", "", s)
+
+
+def _is_clone_artist_name(name: str, query: str) -> bool:
+    q_low = str(query or "").lower()
+    m = _ARTIST_CLONE_MARKER_RE.search(str(name or ""))
+    if not m:
+        return False
+    if m.group(0).lower() in q_low:
+        return False
+    return True
+
+
+def _parse_subs_count(subs: str) -> float:
+    s = str(subs or "").strip().lower().replace("\xa0", " ").replace(",", ".")
+    if not s:
+        return 0.0
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(млн|тыс|m|k|b)?", s)
+    if not m:
+        return 0.0
+    val = float(m.group(1))
+    unit = (m.group(2) or "").strip()
+    if unit == "b":
+        val *= 1_000_000_000
+    elif unit in ("m", "млн"):
+        val *= 1_000_000
+    elif unit in ("k", "тыс"):
+        val *= 1_000
+    return val
+
+
+def _dedupe_and_rank_artists(candidates: list[dict], query: str, limit: int) -> list[dict]:
+    """Оставляет 1 оригинал вместо пачки клонов/архивов/перезаливов/кросс-платформенных дублей."""
+    q_skel = _artist_skeleton(query, strip_suffixes=False)
+    q_clean_skel = _artist_skeleton(query, strip_suffixes=True) or q_skel
+
+    src_bonus = {"ym": 34.0, "ytm": 18.0, "sc": 8.0}
+    scored: list[tuple[float, int, str, str, bool, float, dict]] = []
+    seen_ids: set[str] = set()
+
+    for idx, raw_a in enumerate(candidates):
+        if not isinstance(raw_a, dict) or not raw_a.get("id") or not raw_a.get("name"):
+            continue
+        aid = str(raw_a["id"])
+        if aid in seen_ids:
+            continue
+        seen_ids.add(aid)
+
+        a = dict(raw_a)
+        name = str(a["name"]).strip()
+        src = str(a.get("source") or ("ym" if aid.startswith("ym_") else ("sc" if aid.startswith("sc_") else "ytm")))
+        a["source"] = src
+
+        raw_skel = _artist_skeleton(name, strip_suffixes=False)
+        clean_skel = _artist_skeleton(name, strip_suffixes=True) or raw_skel
+        if not clean_skel:
+            continue
+        is_clone = _is_clone_artist_name(name, query)
+        subs = _parse_subs_count(a.get("subscribers", ""))
+        has_cover = bool(str(a.get("cover") or "").strip())
+
+        score = src_bonus.get(src, 10.0)
+        if has_cover:
+            score += 10.0
+        if subs > 0:
+            score += min(45.0, math.log10(subs + 1.0) * 8.0)
+
+        if q_skel and raw_skel == q_skel:
+            score += 65.0
+        elif q_clean_skel and clean_skel == q_clean_skel:
+            score += 48.0
+        elif q_clean_skel and clean_skel.startswith(q_clean_skel):
+            score += 16.0
+        elif q_clean_skel and q_clean_skel in clean_skel:
+            score += 8.0
+
+        if is_clone:
+            score -= 65.0
+        if q_skel and raw_skel != q_skel and clean_skel == q_skel:
+            score -= 14.0
+        score -= idx * 0.35
+
+        scored.append((score, idx, clean_skel, raw_skel, is_clone, subs, a))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+
+    result: list[dict] = []
+    kept_skels: list[str] = []
+    has_clean_exact = False
+    exact_subs = 0.0
+
+    for _score, _idx, clean_skel, raw_skel, is_clone, subs, a in scored:
+        # 1. Прямой дубль (включая кросс-платформенные ЯМ/YTM/SC, гомоглифы а/a, ё/е, суффиксы Official/Topic/Archive)
+        if clean_skel in kept_skels:
+            continue
+
+        # 2. Если оригинал уже найден — выкидываем любые архивы, фан-аккаунты, сливы, перезаливы и sped-up
+        if has_clean_exact and is_clone:
+            continue
+
+        # 3. Выкидываем клоны с приписанными цифрами/мусором к имени уже найденного артиста (madk1d1, madk1d99, madk1dx)
+        is_near_clone = False
+        for ks in kept_skels:
+            if len(ks) >= 4:
+                if clean_skel.startswith(ks):
+                    rem = clean_skel[len(ks):]
+                    if re.fullmatch(r"[0-9x_]{1,4}", rem):
+                        is_near_clone = True
+                        break
+                if clean_skel.endswith(ks):
+                    rem = clean_skel[:-len(ks)]
+                    if re.fullmatch(r"[0-9_]{1,3}", rem) or (rem in ("the", "real", "official", "lil", "dj") and is_clone):
+                        is_near_clone = True
+                        break
+        if is_near_clone:
+            continue
+
+        # 4. Если оригинал уже есть — скрываем малоизвестные клоны-подражатели из SC/YTM, содержащие имя оригинала
+        #    (но сохраняем реальные дуэты вида "Miyagi & Эндшпиль" / "feat.")
+        if has_clean_exact and q_clean_skel and len(q_clean_skel) >= 4 and q_clean_skel in raw_skel:
+            is_collab = bool(re.search(r"(&|,|\bfeat\.?|\bft\.?|\bx\b|\bи\b)", str(a.get("name") or ""), re.I))
+            if not is_collab:
+                if a.get("source") == "sc" and subs < 10_000:
+                    continue
+                if a.get("source") == "ytm" and (subs < 5_000 or (exact_subs >= 50_000 and subs < exact_subs * 0.03)):
+                    continue
+                if a.get("source") == "ym" and not str(a.get("cover") or "").strip():
+                    continue
+
+        result.append(a)
+        kept_skels.append(clean_skel)
+        if q_clean_skel and clean_skel == q_clean_skel and not is_clone:
+            has_clean_exact = True
+            exact_subs = max(exact_subs, subs)
+
+        if len(result) >= limit:
+            break
+
+    return result
+
+
 @app.route("/api/search")
 def api_search():
     q = request.args.get("q", "").strip()
@@ -1795,7 +2306,7 @@ def api_search():
         return jsonify(res_link)
 
     ym_active = get_ym_client() is not None
-    cache_key = f"search_v75:{tab}:{int(ym_active)}:{q.lower()}"
+    cache_key = f"search_v83:{tab}:{int(ym_active)}:{q.lower()}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -1804,23 +2315,14 @@ def api_search():
     res = {k: [] for k in empty_resp}
 
     def _merge_artists(ym_list: list[dict], ytm_list: list[dict], sc_list: list[dict], limit: int) -> list[dict]:
-        merged = []
-        seen_ids = set()
-        seen_names = set()
-        for src_list, default_src in ((ym_list, "ym"), (sc_list, "sc"), (ytm_list, "ytm")):
-            for a in src_list:
-                if a["id"] in seen_ids:
-                    continue
-                nk = normalize_artist_key(a["name"])
-                # Не дублируем YouTube-профиль, если артист уже найден в ЯМ (а SC-артиста оставляем!)
-                if default_src == "ytm" and nk and nk in seen_names:
-                    continue
-                seen_ids.add(a["id"])
-                if nk and default_src == "ym":
-                    seen_names.add(nk)
-                a.setdefault("source", default_src)
-                merged.append(a)
-        return merged[:limit]
+        combined: list[dict] = []
+        for src_list, default_src in ((ym_list, "ym"), (ytm_list, "ytm"), (sc_list, "sc")):
+            for a in src_list or []:
+                if isinstance(a, dict) and a.get("id") and a.get("name"):
+                    item = dict(a)
+                    item.setdefault("source", default_src)
+                    combined.append(item)
+        return _dedupe_and_rank_artists(combined, q, limit)
 
     def _merge_albums(ym_list: list[dict], ytm_list: list[dict], limit: int) -> list[dict]:
         merged = []
@@ -1851,7 +2353,7 @@ def api_search():
                 return jsonify(res)
             ym_data = search_ym_all(q, track_limit=28, artist_limit=10, album_limit=10)
             res["ym_tracks"] = ym_data["tracks"]
-            res["artists"] = ym_data["artists"]
+            res["artists"] = _dedupe_and_rank_artists(ym_data["artists"], q, 8)
             res["albums"] = ym_data["albums"]
         elif tab == "sc":
             f_sc_t = _search_pool.submit(search_sc_tracks, q, 28)
@@ -1861,7 +2363,7 @@ def api_search():
             except Exception:
                 res["sc_tracks"] = []
             try:
-                res["artists"] = f_sc_a.result(timeout=10)
+                res["artists"] = _dedupe_and_rank_artists(f_sc_a.result(timeout=10), q, 8)
             except Exception:
                 res["artists"] = []
         elif tab == "tracks":
@@ -1891,7 +2393,7 @@ def api_search():
                         ytm_arts.append(a)
             except Exception as _exc:
                 log.debug("Игнорируемое исключение: %s", _exc)
-            res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 22)
+            res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 12)
         elif tab == "albums":
             f_ytm = _search_pool.submit(lambda: ytm.search(q, filter="albums", limit=16) or [])
             ym_albs = search_ym_albums(q, limit=14) if ym_active else []
@@ -1967,7 +2469,7 @@ def api_search():
             except Exception as _exc:
                 log.debug("Игнорируемое исключение: %s", _exc)
 
-            res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 12)
+            res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 6)
             res["albums"] = _merge_albums(ym_albs, ytm_albs, 10)
     except Exception as e:
         res["error"] = f"Ошибка поиска: {e}"
@@ -2253,6 +2755,370 @@ def api_wave():
         return jsonify({"tracks": [], "error": f"Ошибка Волны: {e}"}), 502
 
 
+_LYR_SECTION_RE = re.compile(
+    r"^\s*[\[\(]?\s*(?:"
+    r"интро|intro|куплет|verse|припев|chorus|предприпев|преприпев|pre-?chorus|"
+    r"постприпев|post-?chorus|бридж|bridge|аутро|outro|переход|интерлюдия|interlude|"
+    r"соло|solo|скит|skit|хук|hook|дроп|drop|финал|концовка|проигрыш|инструментал|instrumental|"
+    r"часть|part"
+    r")(?:\s*[\d#№:.\-\w\sа-яё]{0,36})?\s*[\]\)]?\s*:?\s*$",
+    re.I,
+)
+_LYR_VOWEL_RE = re.compile(r"[аеёиоуыэюяaeiouy]", re.I)
+_LYR_SPEED_CLEAN_RE = re.compile(
+    r"\s*[\(\[](?:sped\s*up|speed\s*up|slowed(?:\s*\+\s*reverb)?|reverb|remix|"
+    r"nightcore|official\s*(?:music\s*)?(?:video|audio|lyric\s*video)|audio|lyrics?|"
+    r"visualizer|hd|hq|4k|explicit|clean|prod\.[^\)\]]*|feat\.[^\)\]]*|ft\.[^\)\]]*)[\)\]]",
+    re.I,
+)
+
+
+def _clean_web_lyrics_text(raw: str) -> str:
+    txt = str(raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    txt = re.sub(r"^\s*\d+\s+Contributors?[^\n]*Lyrics\s*", "", txt, flags=re.I)
+    txt = re.sub(r"You might also like", "\n", txt, flags=re.I)
+    txt = re.sub(r"\d*\s*Embed\s*$", "", txt, flags=re.I)
+    txt = re.sub(r"See [^\n]{1,60} LiveGet tickets[^\n]*", "", txt, flags=re.I)
+    txt = re.sub(r"\n{3,}", "\n\n", txt)
+    return txt.strip()
+
+
+def _detect_speed_variant_factor(title: str) -> float:
+    low = str(title or "").lower()
+    if any(k in low for k in ("sped up", "speed up", "nightcore", "speedup")):
+        return 1.22
+    if "slowed" in low:
+        return 0.84
+    return 1.0
+
+
+def _scale_lrc_for_speed_variant(
+    lines: list[dict], lrc_dur: float, actual_dur: float, raw_title: str
+) -> list[dict]:
+    """Подгоняет тайминги оригинального LRC под Sped Up / Slowed версию трека."""
+    if not lines:
+        return lines
+    factor = _detect_speed_variant_factor(raw_title)
+    ratio = 1.0
+    if lrc_dur > 20 and actual_dur > 20:
+        r = actual_dur / lrc_dur
+        if factor != 1.0 and 0.62 <= r <= 1.48:
+            ratio = r
+        elif abs(r - 1.0) > 0.08 and 0.72 <= r <= 1.38 and factor != 1.0:
+            ratio = r
+    elif factor != 1.0:
+        ratio = 1.0 / factor
+
+    if abs(ratio - 1.0) < 0.03:
+        return lines
+    return [
+        {**ln, "time": round(max(0.0, float(ln["time"]) * ratio), 3)}
+        for ln in lines
+    ]
+
+
+def _build_smart_auto_sync_lines(lyrics_text: str, duration: int | float, title: str = "") -> list[dict]:
+    """Умный авто-такт 2.0: учитывает слоги, слова, пунктуацию, паузы между куплетами и секции [Куплет]/[Припев]."""
+    cleaned = _clean_web_lyrics_text(lyrics_text)
+    if not cleaned:
+        return []
+    raw_lines = cleaned.split("\n")
+
+    items: list[dict] = []
+    pending_gap = 0.0
+    has_intro_tag = False
+    has_outro_tag = False
+
+    for raw_ln in raw_lines:
+        ln = re.sub(r"\s+", " ", raw_ln).strip()
+        if not ln:
+            pending_gap = min(2.4, pending_gap + 1.15)
+            continue
+        is_sec = bool(_LYR_SECTION_RE.match(ln)) or (ln.startswith("[") and ln.endswith("]") and len(ln) <= 44)
+        if is_sec:
+            low = ln.lower()
+            if not items and ("интро" in low or "intro" in low):
+                has_intro_tag = True
+            if "аутро" in low or "outro" in low:
+                has_outro_tag = True
+            if items:
+                pending_gap = max(pending_gap, 1.35)
+            items.append({
+                "text": ln.strip("[]() ").strip() if len(ln) <= 44 else ln,
+                "is_section": True,
+                "gap_before": pending_gap,
+                "weight": 0.45,
+            })
+            pending_gap = 0.0
+            continue
+
+        vowels = len(_LYR_VOWEL_RE.findall(ln))
+        words = len(re.findall(r"[\wа-яё]+", ln, re.I))
+        punct_pause = len(re.findall(r"[,;:—–\-!?…]|\.{2,}", ln)) * 0.45
+        weight = max(1.6, vowels * 0.34 + words * 0.42 + punct_pause + 0.9)
+        items.append({
+            "text": ln,
+            "is_section": False,
+            "gap_before": pending_gap,
+            "weight": weight,
+        })
+        pending_gap = 0.0
+
+    vocal_items = [x for x in items if not x["is_section"]]
+    if len(vocal_items) < 2:
+        return []
+
+    dur = float(duration or 0)
+    if dur <= 15:
+        est_w = sum(x["weight"] + x["gap_before"] for x in items)
+        dur = max(60.0, min(320.0, est_w * 0.72 + 14.0))
+
+    low_t = str(title or "").lower()
+    if dur < 105:
+        intro_s = 3.5 if has_intro_tag else max(4.0, dur * 0.06)
+        outro_s = max(3.5, dur * 0.05)
+    else:
+        intro_s = max(4.5, dur * (0.055 if has_intro_tag else 0.085))
+        outro_s = max(5.0, dur * (0.045 if has_outro_tag else 0.075))
+    if any(k in low_t for k in ("sped up", "speed up", "nightcore")):
+        intro_s *= 0.82
+        outro_s *= 0.82
+    elif "slowed" in low_t:
+        intro_s *= 1.12
+
+    intro_s = min(intro_s, dur * 0.16)
+    usable = max(12.0, dur - intro_s - outro_s)
+
+    total_units = sum(x["weight"] + x["gap_before"] * 1.15 for x in items)
+    if total_units <= 0:
+        return []
+
+    out: list[dict] = []
+    acc = 0.0
+    for idx, it in enumerate(items):
+        if idx > 0 and it["gap_before"] > 0:
+            acc += it["gap_before"] * 1.15
+        t_sec = intro_s + (acc / total_units) * usable
+        entry = {
+            "time": round(max(0.0, min(dur - 1.0, t_sec)), 2),
+            "text": f"· {it['text']} ·" if it["is_section"] else it["text"],
+        }
+        if it["is_section"]:
+            entry["section"] = True
+        out.append(entry)
+        acc += it["weight"]
+    return out
+
+
+def _clean_title_and_artist_for_web(title: str, artist: str) -> tuple[str, str]:
+    clean_t = _LYR_SPEED_CLEAN_RE.sub("", str(title or "")).strip()
+    clean_t = re.sub(r"\s*[-–—|]\s*(?:sped\s*up|speed\s*up|slowed|reverb|nightcore|official|lyrics?).*$", "", clean_t, flags=re.I).strip()
+    clean_t = re.sub(r"\s+", " ", clean_t).strip(" -–—")
+    clean_a = re.split(r",|&|feat\.?|ft\.?|x\s+", str(artist or ""), maxsplit=1, flags=re.I)[0].strip()
+    return clean_t or str(title or "").strip(), clean_a
+
+
+def _fetch_netease_synced_lyrics(
+    clean_title: str,
+    clean_artist: str,
+    duration: int,
+    parsed,
+    allow_title_only: bool = False,
+    raw_title: str = "",
+) -> dict | None:
+    """Ищет настоящий синхронизированный LRC в базе NetEase Cloud Music."""
+    q = f"{clean_artist} {clean_title}".strip() if clean_artist else clean_title
+    if not q:
+        return None
+    try:
+        hdrs = {
+            "User-Agent": HTTP_SESSION.headers.get("User-Agent", "Mozilla/5.0"),
+            "Referer": "https://music.163.com/",
+        }
+        r = HTTP_SESSION.get(
+            "https://music.163.com/api/search/get/web",
+            params={"s": q, "type": 1, "limit": 6, "offset": 0},
+            headers=hdrs,
+            timeout=(3, 5),
+        )
+        if r.status_code != 200:
+            return None
+        songs = ((r.json() or {}).get("result") or {}).get("songs") or []
+        best_id = None
+        best_sc = -1.0
+        best_dur = 0
+        for s in songs[:6]:
+            if not isinstance(s, dict) or not s.get("id"):
+                continue
+            cand_t = str(s.get("name") or "")
+            cand_a = ", ".join(str(ar.get("name") or "") for ar in (s.get("artists") or []) if isinstance(ar, dict))
+            cand_d = int((s.get("duration") or 0) // 1000)
+            ok, sc = score_lyrics_candidate(
+                parsed,
+                cand_title=cand_t,
+                cand_artist=cand_a,
+                cand_duration=cand_d,
+                target_duration=duration,
+                allow_title_only=allow_title_only,
+            )
+            if ok and sc > best_sc:
+                best_sc = sc
+                best_id = s["id"]
+                best_dur = cand_d
+        if not best_id:
+            return None
+        r2 = HTTP_SESSION.get(
+            "https://music.163.com/api/song/lyric",
+            params={"id": best_id, "lv": 1, "kv": 1, "tv": -1},
+            headers=hdrs,
+            timeout=(3, 5),
+        )
+        if r2.status_code != 200:
+            return None
+        lrc_raw = str(((r2.json() or {}).get("lrc") or {}).get("lyric") or "").strip()
+        if not lrc_raw:
+            return None
+        lns = parse_lrc_lines(lrc_raw)
+        if lns and len(lns) >= 4:
+            lns = _scale_lrc_for_speed_variant(lns, float(best_dur), float(duration or 0), raw_title)
+            return {
+                "found": True,
+                "synced": True,
+                "estimated": False,
+                "lines": lns,
+                "lyrics": "\n".join(x["text"] for x in lns),
+                "source": "NetEase · Sync LRC",
+            }
+    except Exception as exc:
+        log.debug("NetEase lyrics search error: %s", exc)
+    return None
+
+
+def _extract_genius_lyrics_from_html(page_html: str) -> str:
+    """Извлекает чистый текст песни из контейнеров data-lyrics-container страницы Genius."""
+    if not page_html:
+        return ""
+    blocks = re.findall(
+        r'<div[^>]+data-lyrics-container="true"[^>]*>(.*?)</div>(?=<div[^>]+data-lyrics-container|<div[^>]+class="Lyrics__Footer|</section|<div[^>]+class="SongPage)',
+        page_html,
+        flags=re.S | re.I,
+    )
+    if not blocks:
+        # Запасной парсер через разбиение по маркеру data-lyrics-container="true"
+        parts = re.split(r'<div[^>]+data-lyrics-container="true"[^>]*>', page_html, flags=re.I)
+        for part in parts[1:8]:
+            chunk = part.split("</div>", 1)[0]
+            if chunk:
+                blocks.append(chunk)
+    if not blocks:
+        return ""
+
+    out_chunks: list[str] = []
+    for blk in blocks:
+        # Убираем служебные заголовки внутри Genius (LyricsHeader / Contributors)
+        b = re.sub(r'<div[^>]+data-exclude-from-selection="true"[^>]*>.*?</div>', "", blk, flags=re.S | re.I)
+        b = re.sub(r"<br\s*/?>", "\n", b, flags=re.I)
+        b = re.sub(r"</p>|</div>|</li>", "\n", b, flags=re.I)
+        b = re.sub(r"<[^>]+>", "", b)
+        b = _html.unescape(b).strip()
+        if b:
+            out_chunks.append(b)
+    return _clean_web_lyrics_text("\n\n".join(out_chunks))
+
+
+def _fetch_genius_web_lyrics(
+    clean_title: str, clean_artist: str, parsed, allow_title_only: bool = False
+) -> dict | None:
+    """Ищет текст песни на Genius (огромная база русского рэпа, андеграунда, SoundCloud и мировой музыки)."""
+    q = f"{clean_artist} {clean_title}".strip() if clean_artist else clean_title
+    if not q:
+        return None
+    hdrs = {
+        "User-Agent": HTTP_SESSION.headers.get("User-Agent", "Mozilla/5.0"),
+        "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8",
+    }
+    try:
+        r = HTTP_SESSION.get(
+            "https://genius.com/api/search/multi",
+            params={"per_page": 5, "q": q},
+            headers=hdrs,
+            timeout=(4, 6),
+        )
+        if r.status_code != 200:
+            return None
+        sections = ((r.json() or {}).get("response") or {}).get("sections") or []
+        hits = []
+        for sec in sections:
+            if isinstance(sec, dict) and sec.get("type") in ("song", "top_hit"):
+                for h in sec.get("hits") or []:
+                    if isinstance(h, dict) and h.get("type") == "song" and isinstance(h.get("result"), dict):
+                        hits.append(h["result"])
+        best_url = ""
+        best_sc = -1.0
+        for res in hits[:6]:
+            cand_t = str(res.get("title") or res.get("title_with_featured") or "")
+            cand_a = str(res.get("artist_names") or ((res.get("primary_artist") or {}).get("name") or ""))
+            url = str(res.get("url") or "")
+            if not url.startswith("https://genius.com/"):
+                continue
+            ok, sc = score_lyrics_candidate(
+                parsed,
+                cand_title=cand_t,
+                cand_artist=cand_a,
+                cand_duration=0,
+                target_duration=0,
+                allow_title_only=allow_title_only,
+            )
+            if ok and sc > best_sc:
+                best_sc = sc
+                best_url = url
+        if not best_url:
+            return None
+        rp = HTTP_SESSION.get(best_url, headers=hdrs, timeout=(4, 7))
+        if rp.status_code != 200:
+            return None
+        txt = _extract_genius_lyrics_from_html(rp.text)
+        if len(txt) >= 40:
+            return {
+                "found": True,
+                "synced": False,
+                "estimated": False,
+                "lines": [],
+                "lyrics": txt,
+                "source": "Genius",
+            }
+    except Exception as exc:
+        log.debug("Genius web lyrics error (%s): %s", q, exc)
+    return None
+
+
+def _fetch_lyrist_web_lyrics(clean_title: str, clean_artist: str) -> dict | None:
+    """Резервный интернет-поиск текста через публичный Lyrist API."""
+    if not clean_title:
+        return None
+    try:
+        if clean_artist:
+            url = f"https://lyrist.vercel.app/api/{urllib.parse.quote(clean_title)}/{urllib.parse.quote(clean_artist)}"
+        else:
+            url = f"https://lyrist.vercel.app/api/{urllib.parse.quote(clean_title)}"
+        r = HTTP_SESSION.get(url, timeout=(3, 5))
+        if r.status_code == 200:
+            txt = _clean_web_lyrics_text(str((r.json() or {}).get("lyrics") or ""))
+            if len(txt) >= 40:
+                return {
+                    "found": True,
+                    "synced": False,
+                    "estimated": False,
+                    "lines": [],
+                    "lyrics": txt,
+                    "source": "Интернет · Lyrist",
+                }
+    except Exception as exc:
+        log.debug("Lyrist web lyrics error: %s", exc)
+    return None
+
+
 @app.route("/api/lyrics/<track_id>")
 def api_lyrics(track_id: str):
     title = request.args.get("title", "").strip()
@@ -2276,15 +3142,15 @@ def api_lyrics(track_id: str):
     if custom_q:
         parsed = parse_track_metadata_for_lyrics(custom_q, "")
         allow_title_only = not parsed.has_embedded_artist
-        cache_key = f"lyrics_v81_custom:{custom_q.lower()}:{duration // 5}"
+        cache_key = f"lyrics_v83_custom:{custom_q.lower()}:{duration // 5}"
         is_exact_ym = False
         is_exact_ytm = False
     else:
         parsed = parse_track_metadata_for_lyrics(title, artist)
         allow_title_only = False
-        cache_key = f"lyrics_v81:{track_id}:{parsed.primary_artist.lower()}:{parsed.clean_title.lower()}:{duration // 5}"
+        cache_key = f"lyrics_v83:{track_id}:{parsed.primary_artist.lower()}:{parsed.clean_title.lower()}:{duration // 5}"
         is_exact_ym = track_id.startswith("ym_")
-        is_exact_ytm = bool(track_id) and not track_id.startswith(("ym_", "sc_"))
+        is_exact_ytm = bool(track_id) and not track_id.startswith(("ym_", "sc_", "local_"))
 
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
@@ -2292,6 +3158,7 @@ def api_lyrics(track_id: str):
 
     plain_fallback = None
     ym_available = get_ym_client() is not None
+    clean_t, clean_a = _clean_title_and_artist_for_web(parsed.clean_title or title, parsed.primary_artist or artist)
 
     # 1. Если это трек Яндекс Музыки — сначала официальный LRC по точному ID
     if is_exact_ym and ym_available:
@@ -2305,12 +3172,11 @@ def api_lyrics(track_id: str):
             plain_fallback = ym_lrc
 
     # 2. Для не-ЯМ треков (SoundCloud / YTM) при подключённой ЯМ — ищем точное совпадение в ЯМ
-    #    (ЯМ гораздо лучше знает русскоязычный андеграунд и рэп, чем LRCLIB!)
     if not is_exact_ym and ym_available:
         ym_lrc = fetch_ym_synced_lyrics(
             "" if custom_q else track_id,
-            parsed.clean_title,
-            parsed.primary_artist,
+            clean_t,
+            clean_a,
             duration=duration,
             parsed=parsed,
             allow_title_only=allow_title_only,
@@ -2323,8 +3189,8 @@ def api_lyrics(track_id: str):
 
     # 3. LRCLIB со строгой проверкой совпадения названия И исполнителя
     lrc_data = fetch_lrclib_lyrics(
-        parsed.clean_title,
-        parsed.primary_artist,
+        clean_t,
+        clean_a,
         album=album,
         duration=duration,
         parsed=parsed,
@@ -2337,11 +3203,11 @@ def api_lyrics(track_id: str):
     if lrc_data and lrc_data.get("found") and plain_fallback is None:
         plain_fallback = lrc_data
 
-    # 4. YouTube Music Lyrics — либо по точному videoId трека, либо со СТРОГОЙ проверкой совпадения!
+    # 4. YouTube Music Lyrics (с поддержкой нативных таймингов)
     ytm = get_ytm()
     ytm_video_id = track_id if is_exact_ytm else None
     if not ytm_video_id:
-        ytm_q = f"{parsed.primary_artist} {parsed.clean_title}".strip() or custom_q
+        ytm_q = f"{clean_a} {clean_t}".strip() or custom_q
         if ytm_q:
             try:
                 hits = ytm.search(ytm_q, filter="songs", limit=5) or []
@@ -2412,77 +3278,103 @@ def api_lyrics(track_id: str):
         except Exception as _exc:
             log.debug("Игнорируемое исключение YTM lyrics: %s", _exc)
 
-    # 4.5. Расширенный поиск текстов (очищенное название без Speed Up/Slowed/Remix + мягкий LRCLIB + lyrics.ovh)
-    if plain_fallback is None:
-        clean_t = re.sub(
-            r"\s*[\(\[](?:sped\s*up|speed\s*up|slowed(?:\s*\+\s*reverb)?|reverb|remix|nightcore|official\s*(?:music\s*)?video|audio|lyrics?|prod\.[^\)\]]*|feat\.[^\)\]]*)[\)\]]",
-            "",
-            parsed.clean_title or title,
-            flags=re.I,
-        ).strip()
-        clean_a = (parsed.primary_artist or artist).split(",")[0].strip()
-        if clean_t:
-            try:
-                q_rel = f"{clean_a} {clean_t}".strip()
-                r_rel = HTTP_SESSION.get(
-                    "https://lrclib.net/api/search",
-                    params={"q": q_rel},
-                    timeout=(4, 6),
-                )
-                if r_rel.status_code == 200:
-                    arr = r_rel.json()
-                    if isinstance(arr, list):
-                        for item in arr[:6]:
-                            if not isinstance(item, dict):
-                                continue
-                            syn = (item.get("syncedLyrics") or "").strip()
-                            pln = (item.get("plainLyrics") or "").strip()
-                            if syn:
-                                lns = parse_lrc_lines(syn)
-                                if lns:
-                                    payload = {
-                                        "found": True,
-                                        "synced": True,
-                                        "estimated": False,
-                                        "lines": lns,
-                                        "lyrics": pln or "\n".join(x["text"] for x in lns),
-                                        "source": "LRCLIB · Расширенный",
-                                    }
-                                    cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL * 4)
-                                    return jsonify(payload)
-                            if pln and plain_fallback is None:
-                                plain_fallback = {
+    # 5. Расширенный интернет-поиск синхронизированных LRC (LRCLIB relaxed с масштабированием Sped Up/Slowed + NetEase LRC)
+    if clean_t:
+        try:
+            q_rel = f"{clean_a} {clean_t}".strip()
+            r_rel = HTTP_SESSION.get("https://lrclib.net/api/search", params={"q": q_rel}, timeout=(4, 6))
+            if r_rel.status_code == 200:
+                arr = r_rel.json()
+                if isinstance(arr, list):
+                    best_syn = None
+                    best_syn_sc = -1.0
+                    for item in arr[:8]:
+                        if not isinstance(item, dict):
+                            continue
+                        ok, sc = score_lyrics_candidate(
+                            parsed,
+                            cand_title=str(item.get("trackName") or item.get("name") or ""),
+                            cand_artist=str(item.get("artistName") or ""),
+                            cand_duration=int(item.get("duration") or 0),
+                            target_duration=0 if _detect_speed_variant_factor(title) != 1.0 else duration,
+                            allow_title_only=allow_title_only,
+                        )
+                        if not ok:
+                            continue
+                        syn = (item.get("syncedLyrics") or "").strip()
+                        pln = (item.get("plainLyrics") or "").strip()
+                        if syn and sc > best_syn_sc:
+                            lns = parse_lrc_lines(syn)
+                            if lns:
+                                lns = _scale_lrc_for_speed_variant(
+                                    lns, float(item.get("duration") or 0), float(duration or 0), title
+                                )
+                                best_syn_sc = sc
+                                best_syn = {
                                     "found": True,
-                                    "synced": False,
+                                    "synced": True,
                                     "estimated": False,
-                                    "lines": [],
-                                    "lyrics": pln,
-                                    "source": "LRCLIB",
+                                    "lines": lns,
+                                    "lyrics": pln or "\n".join(x["text"] for x in lns),
+                                    "source": "LRCLIB · Sync",
                                 }
-            except Exception as _exc:
-                log.debug("LRCLIB relaxed fallback error: %s", _exc)
+                        if pln and plain_fallback is None:
+                            plain_fallback = {
+                                "found": True,
+                                "synced": False,
+                                "estimated": False,
+                                "lines": [],
+                                "lyrics": pln,
+                                "source": "LRCLIB",
+                            }
+                    if best_syn:
+                        cache_set(_data_cache, cache_key, best_syn, DATA_CACHE_TTL * 4)
+                        return jsonify(best_syn)
+        except Exception as _exc:
+            log.debug("LRCLIB relaxed fallback error: %s", _exc)
 
-        if plain_fallback is None and clean_a and clean_t:
-            try:
-                ovh_url = f"https://api.lyrics.ovh/v1/{urllib.parse.quote(clean_a)}/{urllib.parse.quote(clean_t)}"
-                r_ovh = HTTP_SESSION.get(ovh_url, timeout=(3, 5))
-                if r_ovh.status_code == 200:
-                    ovh_txt = str((r_ovh.json() or {}).get("lyrics") or "").strip()
-                    if len(ovh_txt) >= 30:
-                        plain_fallback = {
-                            "found": True,
-                            "synced": False,
-                            "estimated": False,
-                            "lines": [],
-                            "lyrics": ovh_txt,
-                            "source": "Lyrics.ovh",
-                        }
-            except Exception as _exc:
-                log.debug("lyrics.ovh fallback error: %s", _exc)
+        # NetEase Cloud Music — реальный синхронизированный LRC из интернета
+        ne_res = _fetch_netease_synced_lyrics(
+            clean_t, clean_a, duration=duration, parsed=parsed, allow_title_only=allow_title_only, raw_title=title
+        )
+        if ne_res and ne_res.get("synced"):
+            cache_set(_data_cache, cache_key, ne_res, DATA_CACHE_TTL * 4)
+            return jsonify(ne_res)
 
-    # 5. Если нашли только обычный текст без таймингов — строим авто-такт
+    # 6. Интернет-поиск обычного текста песни (Genius -> Lyrist -> Lyrics.ovh)
+    if plain_fallback is None and clean_t:
+        genius_res = _fetch_genius_web_lyrics(clean_t, clean_a, parsed, allow_title_only=allow_title_only)
+        if genius_res:
+            plain_fallback = genius_res
+
+    if plain_fallback is None and clean_t:
+        lyrist_res = _fetch_lyrist_web_lyrics(clean_t, clean_a)
+        if lyrist_res:
+            plain_fallback = lyrist_res
+
+    if plain_fallback is None and clean_a and clean_t:
+        try:
+            ovh_url = f"https://api.lyrics.ovh/v1/{urllib.parse.quote(clean_a)}/{urllib.parse.quote(clean_t)}"
+            r_ovh = HTTP_SESSION.get(ovh_url, timeout=(3, 5))
+            if r_ovh.status_code == 200:
+                ovh_txt = _clean_web_lyrics_text(str((r_ovh.json() or {}).get("lyrics") or ""))
+                if len(ovh_txt) >= 30:
+                    plain_fallback = {
+                        "found": True,
+                        "synced": False,
+                        "estimated": False,
+                        "lines": [],
+                        "lyrics": ovh_txt,
+                        "source": "Интернет · Lyrics.ovh",
+                    }
+        except Exception as _exc:
+            log.debug("lyrics.ovh fallback error: %s", _exc)
+
+    # 7. Умный Авто-такт 2.0 (по слогам, словам, паузам куплетов и секциям [Куплет]/[Припев])
     if plain_fallback and plain_fallback.get("lyrics"):
-        est_lines = build_estimated_sync_lines(plain_fallback["lyrics"], duration)
+        est_lines = _build_smart_auto_sync_lines(plain_fallback["lyrics"], duration, title=title)
+        if not est_lines:
+            est_lines = build_estimated_sync_lines(plain_fallback["lyrics"], duration)
         if est_lines:
             plain_fallback["synced"] = True
             plain_fallback["estimated"] = True
@@ -2498,7 +3390,7 @@ def api_lyrics(track_id: str):
         "estimated": False,
         "source": "",
         "found": False,
-        "parsed_query": f"{parsed.primary_artist} - {parsed.clean_title}".strip(" -"),
+        "parsed_query": f"{clean_a} - {clean_t}".strip(" -"),
     }
     cache_set(_data_cache, cache_key, empty, 90)
     return jsonify(empty)

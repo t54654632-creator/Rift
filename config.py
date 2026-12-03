@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 APP_NAME = "Rift"
-APP_VERSION = "8.2.8"
+APP_VERSION = "8.2.11"
 
 
 def _is_writable_dir(path: str) -> bool:
