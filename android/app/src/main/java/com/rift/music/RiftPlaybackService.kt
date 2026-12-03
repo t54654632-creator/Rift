@@ -514,7 +514,7 @@ class RiftPlaybackService : Service() {
                 conn.connectTimeout = 5000
                 conn.readTimeout = 6000
                 conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.13")
+                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.14")
                 if (conn.responseCode == 200) {
                     conn.inputStream.use { stream ->
                         val bmp = BitmapFactory.decodeStream(stream)
