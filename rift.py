@@ -7,6 +7,7 @@ Rift v8.0 — Модульный музыкальный портал (ЯМ 320k 
 from __future__ import annotations
 
 import base64
+import gc
 import gzip
 import hashlib
 import html as _html
@@ -4390,7 +4391,12 @@ def api_stream(track_id: str):
         finally:
             upstream.close()
             if completed and tee_buf:
-                hls_cache_set(track_id, bytes(tee_buf), ctype_final)
+                raw_audio = bytes(tee_buf)
+                tee_buf.clear()
+                hls_cache_set(track_id, raw_audio, ctype_final)
+                del raw_audio
+            elif tee_buf is not None:
+                tee_buf.clear()
 
     return Response(stream_with_context(generate()), status=status_code, headers=resp_headers)
 
@@ -4399,8 +4405,8 @@ from collections import OrderedDict as _ImgOrderedDict
 
 _img_cache_lock = threading.Lock()
 _img_mem_cache: _ImgOrderedDict[str, tuple[bytes, str, float]] = _ImgOrderedDict()
-_IMG_CACHE_MAX_ITEMS = 240
-_IMG_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_IMG_CACHE_MAX_ITEMS = 72
+_IMG_CACHE_MAX_BYTES = 5 * 1024 * 1024
 _img_cache_bytes = 0
 _YT_VID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
@@ -6620,12 +6626,45 @@ _player_live_state["theme"] = _boot_ui["theme"]
 _player_live_state["preset"] = _boot_ui["preset"]
 
 
+def trim_backend_memory(aggressive: bool = False) -> None:
+    """Чистит просроченные записи кэшей и освобождает неиспользуемую ОЗУ Python."""
+    now = time.time()
+    try:
+        with _cache_lock:
+            for store in (_data_cache, _stream_cache):
+                expired = [k for k, v in list(store.items()) if isinstance(v, tuple) and len(v) >= 2 and now > v[1]]
+                for k in expired:
+                    store.pop(k, None)
+                # Если словарь разросся — подрезаем до 80 самых свежих записей
+                if len(store) > 90:
+                    by_exp = sorted(store.items(), key=lambda kv: kv[1][1] if isinstance(kv[1], tuple) and len(kv[1]) >= 2 else 0.0)
+                    for k, _ in by_exp[: len(store) - 70]:
+                        store.pop(k, None)
+    except Exception:
+        pass
+    try:
+        global _img_cache_bytes
+        with _img_cache_lock:
+            if aggressive:
+                _img_mem_cache.clear()
+                _img_cache_bytes = 0
+            else:
+                exp_imgs = [k for k, v in list(_img_mem_cache.items()) if now > v[2]]
+                for k in exp_imgs:
+                    ev = _img_mem_cache.pop(k, None)
+                    if ev:
+                        _img_cache_bytes = max(0, _img_cache_bytes - len(ev[0]))
+    except Exception:
+        pass
+    gc.collect()
+
+
 def run_server(host: str = "127.0.0.1", port: int = 8000) -> None:
     try:
         from waitress import serve
 
         log.info("Rift v%s (Waitress WSGI): http://%s:%s", APP_VERSION, host, port)
-        serve(app, host=host, port=port, threads=8, channel_timeout=60, _quiet=True)
+        serve(app, host=host, port=port, threads=6, channel_timeout=60, _quiet=True)
     except ImportError:
         log.info("Rift v%s (Flask dev server): http://%s:%s", APP_VERSION, host, port)
         app.run(host=host, port=port, debug=False, threaded=True, use_reloader=False)

@@ -790,18 +790,22 @@ body.playing-sc .play-btn { background: var(--sc-accent); color: #fff; }
     left: 0;
     top: 0;
     bottom: 0;
-    width: 0%;
+    width: 100%;
+    transform-origin: left center;
+    transform: scaleX(0);
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.22);
     pointer-events: none;
-    transition: width 0.25s ease;
+    transition: transform 0.25s ease;
 }
 .prog-fill {
     position: absolute;
     left: 0;
     top: 0;
     bottom: 0;
-    width: 0%;
+    width: 100%;
+    transform-origin: left center;
+    transform: scaleX(0);
     border-radius: 999px;
     background: linear-gradient(90deg, #1ed760 0%, #00f5d4 100%);
     box-shadow: 0 0 10px rgba(30, 215, 96, 0.45);
@@ -1523,16 +1527,20 @@ body.theme-dark .detail-type.sc { color: #8a90a2; }
     display: flex;
     flex-direction: column;
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
-    transform: translateY(24px) scale(0.99);
-    transition: opacity 0.3s ease, transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    transform: translateY(20px);
+    transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.28s;
     overflow: hidden;
     overflow: clip;
+    contain: strict;
 }
 .ym-stage.open {
     opacity: 1;
+    visibility: visible;
     pointer-events: auto;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
+    transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
 }
 .ym-stage-bg {
     position: absolute;
@@ -1747,16 +1755,14 @@ body.theme-dark .detail-type.sc { color: #8a90a2; }
     color: #ffffff;
     opacity: 1 !important;
     filter: none !important;
-    font-size: 29px;
-    transform: translateY(0) scale(1.015);
+    transform: translate3d(0, 0, 0) scale(1.06);
     background: rgba(255, 255, 255, 0.06);
-    text-shadow: 0 0 24px rgba(var(--dynamic-rgb), 0.72);
-    animation: ymWordPop 0.38s cubic-bezier(0.22, 1.4, 0.36, 1);
+    text-shadow: 0 0 18px rgba(var(--dynamic-rgb), 0.55);
+    animation: ymWordPop 0.28s cubic-bezier(0.22, 1.25, 0.36, 1);
 }
 @keyframes ymWordPop {
-    0%   { opacity: 0.15; transform: translateY(18px) scale(0.94); filter: none; }
-    55%  { opacity: 1; transform: translateY(-3px) scale(1.03); filter: blur(0); }
-    100% { opacity: 1; transform: translateY(0) scale(1.015); filter: blur(0); }
+    0%   { opacity: 0.25; transform: translate3d(0, 12px, 0) scale(0.96); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1.06); }
 }
 
 /* 10-Band Real-Time Equalizer Modal (FIXED: strictly contained sliders, zero overflow!) */
@@ -2358,7 +2364,6 @@ body.theme-dark .preset-card.active .preset-name {
 .modal-bg .wave-tuner-box {
     opacity: 0;
     transform: translate3d(0, 18px, 0) scale(0.955);
-    will-change: transform, opacity;
     transition: transform var(--dur-mid) var(--ease-expo),
                 opacity var(--dur-mid) var(--ease-smooth);
 }
@@ -2398,7 +2403,6 @@ body.theme-dark .preset-card.active .preset-name {
 .toast {
     animation: riftToastIn var(--dur-mid) var(--ease-spring) both;
     transition: opacity var(--dur-fast) ease, transform var(--dur-mid) var(--ease-smooth);
-    will-change: transform, opacity;
 }
 .toast.leaving {
     opacity: 0;
@@ -2455,7 +2459,6 @@ body.theme-dark .preset-card.active .preset-name {
                 background var(--dur-fast) ease,
                 border-color var(--dur-mid) ease,
                 box-shadow var(--dur-mid) var(--ease-smooth);
-    will-change: transform;
 }
 .media-card:hover {
     transform: translate3d(0, -4px, 0) scale(1.012);
@@ -2465,7 +2468,6 @@ body.theme-dark .preset-card.active .preset-name {
 }
 .media-card-img {
     transition: transform var(--dur-slow) var(--ease-expo);
-    will-change: transform;
 }
 .media-card:hover .media-card-img {
     transform: scale(1.055);
@@ -2475,7 +2477,6 @@ body.theme-dark .preset-card.active .preset-name {
     transition: opacity var(--dur-mid) var(--ease-smooth),
                 transform var(--dur-mid) var(--ease-spring),
                 filter var(--dur-fast) ease;
-    will-change: transform, opacity;
 }
 .media-card:hover .card-play-fab {
     opacity: 1;
@@ -2517,16 +2518,13 @@ body.theme-dark .preset-card.active .preset-name {
 .side-drawer {
     transition: transform var(--dur-slow) var(--ease-expo),
                 opacity var(--dur-mid) var(--ease-smooth);
-    will-change: transform;
 }
 .ym-stage {
     transition: opacity var(--dur-slow) var(--ease-smooth),
                 transform var(--dur-slow) var(--ease-expo);
-    will-change: transform, opacity;
 }
 .fs-player {
     transition: transform var(--dur-slow) var(--ease-expo);
-    will-change: transform;
 }
 .ym-lrc-line {
     transition: opacity 380ms var(--ease-smooth),
@@ -2552,25 +2550,20 @@ body.preset-quality .modal-bg {
 body.preset-quality .dynamic-bg {
     transition: background 900ms ease, opacity 500ms ease;
 }
+/* Лёгкий GPU-режим для Live Lyrics: без 50x Gaussian blur и бесконечных 144Hz анимаций */
+body.preset-quality .ym-stage-lyrics-col {
+    contain: layout style paint;
+}
+body.preset-quality .ym-stage-left {
+    contain: layout style;
+}
 body.preset-quality .ym-stage-lyrics-col.reveal-cue .ym-lrc-line.next-up {
-    filter: blur(1.3px);
+    filter: none;
+    opacity: 0.22;
 }
 body.preset-quality .ym-stage-lyrics-col.reveal-cue .ym-lrc-line.future {
-    filter: blur(3px);
-}
-@keyframes riftCoverBreathe {
-    0%, 100% { transform: scale(1); }
-    50%      { transform: scale(1.022); }
-}
-body.preset-quality.is-playing:not(.tab-hidden) .ym-stage.open .ym-avatar-wrap {
-    animation: riftCoverBreathe 4.6s ease-in-out infinite;
-}
-@keyframes riftAmbientPulse {
-    0%, 100% { opacity: 0.44; transform: scale(1); }
-    50%      { opacity: 0.62; transform: scale(1.04); }
-}
-body.preset-quality.theme-oled.is-playing:not(.tab-hidden) .ym-stage.open .ym-stage-bg {
-    animation: riftAmbientPulse 7s ease-in-out infinite;
+    filter: none;
+    opacity: 0;
 }
 
 /* ==================== PRESET: PERFORMANCE (ПРОИЗВОДИТЕЛЬНОСТЬ) ==================== */
@@ -2894,35 +2887,43 @@ body.theme-dark .preset-warn-note {
 }
 
 /* Make Quality vs Performance unmistakably visible in BOTH OLED and Dark themes */
-body.theme-oled.preset-quality .topbar,
+body.theme-oled.preset-quality .topbar {
+    background: rgba(4, 5, 10, 0.78) !important;
+    backdrop-filter: blur(12px) saturate(130%) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(130%) !important;
+}
 body.theme-oled.preset-quality .ym-stage-head {
-    background: rgba(4, 5, 10, 0.66) !important;
-    backdrop-filter: blur(24px) saturate(150%) !important;
-    -webkit-backdrop-filter: blur(24px) saturate(150%) !important;
+    background: rgba(5, 6, 11, 0.94) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
 }
 body.theme-oled.preset-quality .player-bar,
 body.theme-oled.preset-quality .side-drawer,
 body.theme-oled.preset-quality .mobile-nav {
-    background: rgba(6, 7, 13, 0.72) !important;
-    backdrop-filter: blur(24px) saturate(150%) !important;
-    -webkit-backdrop-filter: blur(24px) saturate(150%) !important;
+    background: rgba(6, 7, 13, 0.82) !important;
+    backdrop-filter: blur(12px) saturate(130%) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(130%) !important;
 }
 body.theme-oled.preset-quality .dynamic-bg {
-    opacity: 0.56 !important;
+    opacity: 0.52 !important;
 }
 
-body.theme-dark.preset-quality .topbar,
+body.theme-dark.preset-quality .topbar {
+    background: rgba(7, 7, 11, 0.82) !important;
+    backdrop-filter: blur(10px) saturate(120%) !important;
+    -webkit-backdrop-filter: blur(10px) saturate(120%) !important;
+}
 body.theme-dark.preset-quality .ym-stage-head {
-    background: rgba(7, 7, 11, 0.72) !important;
-    backdrop-filter: blur(22px) saturate(135%) !important;
-    -webkit-backdrop-filter: blur(22px) saturate(135%) !important;
+    background: rgba(7, 7, 11, 0.95) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
 }
 body.theme-dark.preset-quality .player-bar,
 body.theme-dark.preset-quality .side-drawer,
 body.theme-dark.preset-quality .mobile-nav {
-    background: rgba(8, 8, 13, 0.76) !important;
-    backdrop-filter: blur(22px) saturate(135%) !important;
-    -webkit-backdrop-filter: blur(22px) saturate(135%) !important;
+    background: rgba(8, 8, 13, 0.84) !important;
+    backdrop-filter: blur(10px) saturate(120%) !important;
+    -webkit-backdrop-filter: blur(10px) saturate(120%) !important;
 }
 body.theme-dark.preset-quality .dynamic-bg {
     opacity: 0.24 !important;

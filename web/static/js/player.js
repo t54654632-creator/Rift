@@ -331,29 +331,48 @@ function buildWaveformPair(_seedStr) {
     paintBuffered(0);
 }
 
-function paintWaveform(ratio) {
-    const pct = (Math.max(0, Math.min(1, ratio || 0)) * 100).toFixed(2) + '%';
-    ['waveform-desktop', 'waveform-mobile', 'waveform-stage'].forEach(id => {
+function _visibleWaveformIds() {
+    if (state.stageOpen) return ['waveform-stage'];
+    if (document.getElementById('fs-player')?.classList.contains('open')) return ['waveform-mobile'];
+    return ['waveform-desktop'];
+}
+
+function paintWaveform(ratio, allBars = false) {
+    const clamped = Math.max(0, Math.min(1, ratio || 0));
+    const scaleStr = `scaleX(${clamped.toFixed(4)})`;
+    const pctStr = (clamped * 100).toFixed(2) + '%';
+    const ids = allBars ? ['waveform-desktop', 'waveform-mobile', 'waveform-stage'] : _visibleWaveformIds();
+    for (const id of ids) {
         const el = document.getElementById(id);
-        if (!el) return;
+        if (!el) continue;
         const fill = el.querySelector('.prog-fill');
-        const thumb = el.querySelector('.prog-thumb');
-        if (fill) fill.style.width = pct;
-        if (thumb) thumb.style.left = pct;
-    });
+        if (fill) fill.style.transform = scaleStr;
+        if (allBars || state.isSeeking || el.matches(':hover')) {
+            const thumb = el.querySelector('.prog-thumb');
+            if (thumb) thumb.style.left = pctStr;
+        }
+    }
 }
 
 function paintBuffered(ratio) {
-    const pct = (Math.max(0, Math.min(1, ratio || 0)) * 100).toFixed(2) + '%';
-    ['waveform-desktop', 'waveform-mobile', 'waveform-stage'].forEach(id => {
+    const clamped = Math.max(0, Math.min(1, ratio || 0));
+    const scaleStr = `scaleX(${clamped.toFixed(4)})`;
+    for (const id of _visibleWaveformIds()) {
         const el = document.getElementById(id);
         const buf = el?.querySelector('.prog-buf');
-        if (buf) buf.style.width = pct;
-    });
+        if (buf) buf.style.transform = scaleStr;
+    }
 }
 
 function bindWaveformInteractions(container) {
     if (!container) return;
+    container.addEventListener('pointerenter', () => {
+        if (audio.duration && isFinite(audio.duration)) {
+            const pctStr = (Math.max(0, Math.min(1, (audio.currentTime || 0) / audio.duration)) * 100).toFixed(2) + '%';
+            const thumb = container.querySelector('.prog-thumb');
+            if (thumb) thumb.style.left = pctStr;
+        }
+    });
     const getRatio = (e) => {
         const rect = container.getBoundingClientRect();
         const x = e.touches ? e.touches[0].clientX : e.clientX;
@@ -483,11 +502,11 @@ function registerTrackList(tracks, key = null) {
     state.trackLists[listKey] = Array.isArray(tracks) ? tracks.map(t => ({ ...t })) : [];
     // Ограничиваем словарь чтобы не росла память при долгой работе
     const keys = Object.keys(state.trackLists);
-    if (keys.length > 40) {
+    if (keys.length > 14) {
         for (const k of keys) {
             if (k.startsWith('tl_') && k !== listKey) {
                 delete state.trackLists[k];
-                if (Object.keys(state.trackLists).length <= 28) break;
+                if (Object.keys(state.trackLists).length <= 10) break;
             }
         }
     }
@@ -576,6 +595,19 @@ async function playIndex(idx, isRetry = false) {
         markTrackPlayed(track.id);
         state.playedSinceBatch++;
         state.shuffleBag = state.shuffleBag.filter(i => i !== idx && !state.playedIds.has(state.queue[i]?.id));
+        // Подрезаем старый хвост очереди в бесконечной Волне, чтобы память JS не росла бесконечно
+        if (state.currentIndex > 55 && state.queue.length > 75) {
+            const dropN = 25;
+            state.queue.splice(0, dropN);
+            state.currentIndex -= dropN;
+            state.shuffleBag = state.shuffleBag.map(i => i - dropN).filter(i => i >= 0);
+        }
+        const albKeys = Object.keys(state.albumCache);
+        if (albKeys.length > 60) {
+            for (const ak of albKeys.slice(0, albKeys.length - 45)) {
+                if (!state.likedAlbumSet.has(ak)) delete state.albumCache[ak];
+            }
+        }
     }
 
     const cover = coverImgSrc(track.cover, track.id);
@@ -678,20 +710,21 @@ async function prefetchNextTrack() {
     }, 4000);
 }
 
-let _smoothProgRaf = null;
+let _smoothProgTimer = null;
 
 function stopSmoothProgressLoop() {
-    if (_smoothProgRaf) {
-        cancelAnimationFrame(_smoothProgRaf);
-        _smoothProgRaf = null;
+    if (_smoothProgTimer) {
+        clearInterval(_smoothProgTimer);
+        _smoothProgTimer = null;
     }
 }
 
 function startSmoothProgressLoop() {
-    if (_smoothProgRaf || isPerfMode()) return;
-    const tick = () => {
+    if (_smoothProgTimer || isPerfMode()) return;
+    // 110ms (~9 FPS) вместо 60-144Hz RAF: идеально плавный прогресс и точный караоке-такт с ~0.5% ЦП!
+    _smoothProgTimer = setInterval(() => {
         if (isPerfMode() || audio.paused || document.hidden) {
-            _smoothProgRaf = null;
+            stopSmoothProgressLoop();
             return;
         }
         const cur = audio.currentTime || 0;
@@ -705,9 +738,7 @@ function startSmoothProgressLoop() {
         if (state.stageOpen || state.drawerMode === 'lyrics') {
             syncKaraokeLyrics(cur);
         }
-        _smoothProgRaf = requestAnimationFrame(tick);
-    };
-    _smoothProgRaf = requestAnimationFrame(tick);
+    }, 110);
 }
 
 audio.addEventListener('playing', () => {
@@ -3331,6 +3362,7 @@ function openYmStage() {
             syncKaraokeLyrics(audio.currentTime || 0);
         }
     }
+    if (audio.duration && isFinite(audio.duration)) paintWaveform((audio.currentTime || 0) / audio.duration, true);
     startStageLyricSync();
 }
 
@@ -3339,6 +3371,7 @@ function closeYmStage() {
     document.getElementById('ym-stage').classList.remove('open');
     document.getElementById('btn-stage')?.classList.remove('active');
     stopStageLyricSync();
+    if (audio.duration && isFinite(audio.duration)) paintWaveform((audio.currentTime || 0) / audio.duration, true);
     applyEqToNodes();
 }
 

@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 APP_NAME = "Rift"
-APP_VERSION = "8.2.14"
+APP_VERSION = "8.2.16"
 
 
 def _is_writable_dir(path: str) -> bool:
@@ -78,11 +78,11 @@ LOGS_DIR = os.path.join(DATA_DIR, "logs")
 # Кэш и таймауты
 STREAM_CACHE_TTL = 1800  # 30 минут
 DATA_CACHE_TTL = 600     # 10 минут
-AUDIO_DISK_CACHE_MAX_BYTES = 220 * 1024 * 1024  # 220 МБ лимит кэша на диске
-AUDIO_MEM_CACHE_MAX_ITEMS = 12
-AUDIO_PREFETCH_MAX_BYTES = 16 * 1024 * 1024     # до 16 МБ кэшируем трек целиком
-HLS_AUDIO_CACHE_MAX_ITEMS = 12
-HLS_AUDIO_MAX_BYTES = 25 * 1024 * 1024          # 25 МБ лимит на буферизацию одного трека
+AUDIO_DISK_CACHE_MAX_BYTES = 140 * 1024 * 1024  # 140 МБ лимит кэша на диске
+AUDIO_MEM_CACHE_MAX_ITEMS = 2                   # в ОЗУ держим только текущий + следующий трек (остальное с диска)
+AUDIO_PREFETCH_MAX_BYTES = 10 * 1024 * 1024     # до 10 МБ кэшируем трек целиком
+HLS_AUDIO_CACHE_MAX_ITEMS = 2                   # не копим десятки треков в ОЗУ
+HLS_AUDIO_MAX_BYTES = 14 * 1024 * 1024          # 14 МБ лимит на буферизацию одного трека
 
 HTTP_TIMEOUT_FAST = (6, 10)    # (connect, read) для API и обложек
 HTTP_TIMEOUT_STREAM = (10, 30) # (connect, read) для аудиопотоков
@@ -137,7 +137,7 @@ def build_http_session() -> requests.Session:
         allowed_methods=frozenset(["GET", "HEAD", "OPTIONS"]),
         raise_on_status=False,
     )
-    adapter = HTTPAdapter(pool_connections=32, pool_maxsize=64, max_retries=retry)
+    adapter = HTTPAdapter(pool_connections=12, pool_maxsize=24, max_retries=retry)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     session.headers.update(

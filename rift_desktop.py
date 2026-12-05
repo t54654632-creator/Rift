@@ -4,6 +4,7 @@ Rift v8.0 Desktop — Строго типизированный 64-bit Win32 О�
 """
 
 import ctypes
+import gc
 import json
 import os
 import shutil
@@ -88,6 +89,145 @@ DWMNCRP_DISABLED = 1
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_BORDER_COLOR = 34
 DWMWA_COLOR_NONE = 0xFFFFFFFE
+
+def _trim_win32_working_set(include_children: bool = False) -> None:
+    """Мягко сжимает Working Set (ОЗУ) процесса Rift.exe и (при сворачивании) дочерних WebView2."""
+    try:
+        if hasattr(rift, "trim_backend_memory"):
+            rift.trim_backend_memory(aggressive=include_children)
+        else:
+            gc.collect()
+    except Exception:
+        pass
+    if sys.platform != "win32":
+        return
+    def _empty_ws(proc_handle) -> None:
+        k32 = ctypes.windll.kernel32
+        ok = False
+        try:
+            k32.K32EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+            k32.K32EmptyWorkingSet.restype = ctypes.c_bool
+            ok = bool(k32.K32EmptyWorkingSet(proc_handle))
+        except Exception:
+            ok = False
+        if not ok:
+            try:
+                k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+                k32.SetProcessWorkingSetSize.restype = ctypes.c_bool
+                neg1 = ctypes.c_size_t(-1).value
+                k32.SetProcessWorkingSetSize(proc_handle, neg1, neg1)
+            except Exception:
+                pass
+
+    try:
+        k32 = ctypes.windll.kernel32
+        _empty_ws(k32.GetCurrentProcess())
+    except Exception:
+        pass
+
+    if not include_children:
+        return
+    # При сворачивании окна также мягко урезаем idle-память дочерних процессов msedgewebview2.exe
+    try:
+        import ctypes.wintypes as wt
+
+        TH32CS_SNAPPROCESS = 0x00000002
+        PROCESS_SET_QUOTA = 0x0100
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wt.DWORD),
+                ("cntUsage", wt.DWORD),
+                ("th32ProcessID", wt.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wt.DWORD),
+                ("cntThreads", wt.DWORD),
+                ("th32ParentProcessID", wt.DWORD),
+                ("pcPriClassBase", wt.LONG),
+                ("dwFlags", wt.DWORD),
+                ("szExeFile", wt.WCHAR * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap == ctypes.c_void_p(-1).value:
+            return
+        try:
+            my_pid = os.getpid()
+            entries = []
+            pe = PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                while True:
+                    entries.append((int(pe.th32ProcessID), int(pe.th32ParentProcessID), pe.szExeFile.lower()))
+                    if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                        break
+            # Ищем дерево потомков текущего Rift.exe (обычно msedgewebview2.exe)
+            desc = {my_pid}
+            changed = True
+            while changed:
+                changed = False
+                for pid, ppid, _name in entries:
+                    if ppid in desc and pid not in desc:
+                        desc.add(pid)
+                        changed = True
+            desc.discard(my_pid)
+            neg1 = ctypes.c_size_t(-1).value
+            for pid in desc:
+                h = k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                if h:
+                    try:
+                        _empty_ws(h)
+                    finally:
+                        k32.CloseHandle(h)
+        finally:
+            k32.CloseHandle(snap)
+    except Exception as _exc:
+        log.debug("Child working set trim skipped: %s", _exc)
+
+
+def _start_periodic_ram_trimmer() -> None:
+    def _loop():
+        while not _shutdown_started.is_set():
+            _shutdown_started.wait(75.0)
+            if _shutdown_started.is_set():
+                break
+            _trim_win32_working_set(include_children=True)
+    threading.Thread(target=_loop, name="rift-ram-trimmer", daemon=True).start()
+
+
+def _configure_webview2_low_ram_env() -> None:
+    """Настраивает аргументы Chromium WebView2 для экономного расхода ОЗУ (1 общий renderer, лимит V8, без лишних сервисов Edge)."""
+    if sys.platform != "win32":
+        return
+    flags = [
+        "--process-per-site",
+        "--renderer-process-limit=1",
+        "--js-flags=--max-old-space-size=96",
+        "--disk-cache-size=20971520",
+        "--media-cache-size=12582912",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-domain-reliability",
+        "--disable-sync",
+        "--disable-extensions",
+        "--disable-speech-api",
+        "--disable-breakpad",
+        "--metrics-recording-only",
+        "--no-first-run",
+        "--disable-features=msEdgeTranslate,msSmartScreenProtection,msEdgeCollections,InterestFeedContentSuggestions,OptimizationHints,MediaRouter,Translate",
+    ]
+    existing = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+    if existing:
+        merged = existing
+        for fl in flags:
+            if fl.split("=")[0] not in merged:
+                merged += " " + fl
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = merged
+    else:
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(flags)
+
 
 ISLAND_POS_FILE = config.ISLAND_POS_FILE
 
@@ -713,6 +853,10 @@ class DesktopWindowAPI:
         if self._window is not None:
             try:
                 self._window.minimize()
+                threading.Thread(
+                    target=lambda: (time.sleep(0.35), _trim_win32_working_set(include_children=True)),
+                    daemon=True,
+                ).start()
             except Exception as _exc:
                 log.debug("Игнорируемое исключение: %s", _exc)
 
@@ -1264,6 +1408,8 @@ def main() -> None:
     # 1. Снимаем Mark of the Web (:Zone.Identifier) и создаём Rift.exe.config ДО загрузки .NET / pywebview!
     _unblock_zone_identifiers()
     _ensure_dotnet_remote_sources_config()
+    _configure_webview2_low_ram_env()
+    _start_periodic_ram_trimmer()
 
     fallback_reason = ""
     if sys.platform == "win32" and not _has_webview2_runtime():
@@ -1330,6 +1476,10 @@ def main() -> None:
             if os.path.exists(icon_path):
                 start_kwargs["icon"] = icon_path
 
+            threading.Thread(
+                target=lambda: (time.sleep(16.0), _trim_win32_working_set(include_children=True)),
+                daemon=True,
+            ).start()
             webview.start(**start_kwargs)
             return
         except Exception as exc:
