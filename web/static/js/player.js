@@ -2315,6 +2315,9 @@ function renderTrackListHtml(tracks, opts = {}) {
                         <span class="tr-artist-link" title="Открыть исполнителя" onclick="event.stopPropagation(); openArtistFromTrack('${esc(t.artist_id || '')}', '${esc(t.artist)}')">${esc(t.artist)}</span>${t.album ? `<span> · ${esc(t.album)}</span>` : ''}${sizeLabel ? `<span>${esc(sizeLabel)}</span>` : ''}${inlineStats}
                     </div>
                 </div>
+                <button class="tr-act-btn tr-dislike-btn ${state.dislikedSet.has(t.id) ? 'disliked' : ''}" title="Дизлайк" onclick="event.stopPropagation(); toggleDislikeTrack(getTrackFromList('${listKey}', ${i}), this)">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="${state.dislikedSet.has(t.id) ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+                </button>
                 <button class="tr-act-btn tr-like-btn ${liked ? 'liked' : ''}" title="Лайк" onclick="event.stopPropagation(); toggleLikeTrack(getTrackFromList('${listKey}', ${i}), this)">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="${liked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
                 </button>
@@ -2976,16 +2979,18 @@ function openDrawer(mode) {
     document.getElementById('side-drawer').classList.add('open');
     document.getElementById('dtab-lyrics').classList.toggle('active', mode === 'lyrics');
     document.getElementById('dtab-queue').classList.toggle('active', mode === 'queue');
-    document.getElementById('btn-lyrics').classList.toggle('active', mode === 'lyrics');
-    document.getElementById('btn-queue').classList.toggle('active', mode === 'queue');
+    document.getElementById('btn-lyrics')?.classList.toggle('active', mode === 'lyrics');
+    document.getElementById('btn-queue')?.classList.toggle('active', mode === 'queue');
+    updatePlayerToolsBadge();
     if (mode === 'queue') renderQueueDrawer();
     else loadLyricsDrawer(getCurrentTrack());
 }
 function closeDrawer() {
     state.drawerMode = null;
     document.getElementById('side-drawer').classList.remove('open');
-    document.getElementById('btn-lyrics').classList.remove('active');
-    document.getElementById('btn-queue').classList.remove('active');
+    document.getElementById('btn-lyrics')?.classList.remove('active');
+    document.getElementById('btn-queue')?.classList.remove('active');
+    updatePlayerToolsBadge();
 }
 
 function renderQueueDrawer() {
@@ -3378,6 +3383,7 @@ function openYmStage() {
     stEl.scrollTop = 0;
     window.scrollTo(0, 0);
     document.getElementById('btn-stage')?.classList.add('active');
+    updatePlayerToolsBadge();
     const cur = getCurrentTrack();
     if (cur) {
         if (state.lrcTrackId !== cur.id) loadLyricsDrawer(cur);
@@ -3394,6 +3400,7 @@ function closeYmStage() {
     state.stageOpen = false;
     document.getElementById('ym-stage').classList.remove('open');
     document.getElementById('btn-stage')?.classList.remove('active');
+    updatePlayerToolsBadge();
     stopStageLyricSync();
     if (audio.duration && isFinite(audio.duration)) paintWaveform((audio.currentTime || 0) / audio.duration, true);
     applyEqToNodes();
@@ -3526,6 +3533,7 @@ function rewireEqGraph(needDsp, needAnalyser) {
 function applyEqToNodes() {
     const active = isEqNonFlat();
     document.getElementById('btn-eq')?.classList.toggle('eq-active', active);
+    updatePlayerToolsBadge();
     if (!eqState.ctx || !eqState.preampNode) return;
     const eqOpen = document.getElementById('modal-eq')?.classList.contains('open');
     rewireEqGraph(active, Boolean(eqOpen));
@@ -4542,6 +4550,7 @@ function cycleSleepTimer() {
     if (!mins) {
         sleepEndsAt = 0;
         if (badge) badge.style.display = 'none';
+        updatePlayerToolsBadge();
         toast('Таймер сна выключен');
         return;
     }
@@ -4562,6 +4571,7 @@ function cycleSleepTimer() {
         if (sleepTickId) { clearInterval(sleepTickId); sleepTickId = null; }
         toast('Таймер сна: музыка остановлена');
     }, mins * 60 * 1000);
+    updatePlayerToolsBadge();
     toast(`Таймер сна: ${mins} мин`);
 }
 
@@ -5328,6 +5338,7 @@ function closeTrackMenu() {
     document.getElementById('track-menu-backdrop')?.classList.remove('open');
     const sheet = document.getElementById('track-menu-sheet');
     if (sheet) {
+        sheet.dataset.menuKind = '';
         sheet.classList.remove('open');
         sheet.setAttribute('aria-hidden', 'true');
     }
@@ -5352,6 +5363,7 @@ function openTrackMenuForTrack(ev, track, playlistId = null) {
     if (!sheet || !backdrop || !track) return;
 
     _trackMenuCtx = { track: { ...track }, playlistId: playlistId || null };
+    sheet.dataset.menuKind = 'track';
     const downloaded = isTrackOffline(track.id);
     const disliked = state.dislikedSet.has(track.id);
     const cachedStats = state.trackStatsCache[track.id] || null;
@@ -5467,3 +5479,113 @@ function openTrackMenuForTrack(ev, track, playlistId = null) {
 window.addEventListener('resize', () => {
     if (document.getElementById('track-menu-sheet')?.classList.contains('open')) closeTrackMenu();
 });
+
+
+// ==============================================================================
+// v8.2.21 — PLAYER TOOLS 3-DOTS MENU (SLEEP TIMER, EQ, STAGE, LYRICS DRAWER)
+// ==============================================================================
+
+function getSleepTimerLabel() {
+    if (!sleepEndsAt || sleepEndsAt <= Date.now()) return 'Выкл';
+    const left = Math.max(1, Math.ceil((sleepEndsAt - Date.now()) / 60000));
+    return `${left} мин`;
+}
+
+function updatePlayerToolsBadge() {
+    const btn = document.getElementById('btn-player-tools');
+    if (!btn) return;
+    const hasSleep = Boolean(sleepEndsAt && sleepEndsAt > Date.now());
+    const hasEq = Boolean(typeof isEqNonFlat === 'function' && isEqNonFlat());
+    const hasActive = hasSleep || hasEq || state.stageOpen || state.drawerMode === 'lyrics';
+    btn.classList.toggle('active', hasActive);
+    btn.classList.toggle('has-badge', hasSleep);
+}
+
+function runPlayerToolAction(action) {
+    if (action === 'sleep') {
+        cycleSleepTimer();
+        // Обновляем статус таймера прямо в открытом меню без закрытия
+        const stLbl = document.getElementById('tm-sleep-val');
+        const stBtn = document.getElementById('tm-sleep-btn');
+        const active = Boolean(sleepEndsAt && sleepEndsAt > Date.now());
+        if (stLbl) stLbl.textContent = getSleepTimerLabel();
+        if (stBtn) stBtn.classList.toggle('active-opt', active);
+        return;
+    }
+    closeTrackMenu();
+    if (action === 'eq') openEqModal();
+    else if (action === 'stage') toggleYmStage();
+    else if (action === 'lyrics') toggleDrawer('lyrics');
+    else if (action === 'queue') toggleDrawer('queue');
+}
+
+function openPlayerToolsMenu(ev) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    const sheet = document.getElementById('track-menu-sheet');
+    const backdrop = document.getElementById('track-menu-backdrop');
+    if (!sheet || !backdrop) return;
+
+    // Если меню инструментов уже открыто — повторный клик закрывает его
+    if (sheet.classList.contains('open') && sheet.dataset.menuKind === 'player_tools') {
+        closeTrackMenu();
+        return;
+    }
+
+    _trackMenuCtx = null;
+    sheet.dataset.menuKind = 'player_tools';
+
+    const sleepOn = Boolean(sleepEndsAt && sleepEndsAt > Date.now());
+    const eqOn = Boolean(typeof isEqNonFlat === 'function' && isEqNonFlat());
+    const stageOn = Boolean(state.stageOpen);
+    const lyrOn = state.drawerMode === 'lyrics';
+
+    sheet.innerHTML = `
+        <div class="tm-tools-head">Инструменты плеера</div>
+        <button type="button" id="tm-sleep-btn" class="tm-item ${sleepOn ? 'active-opt' : ''}" onclick="runPlayerToolAction('sleep')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span style="flex:1;">Таймер сна</span>
+            <span id="tm-sleep-val" class="tm-right-tag tabular">${esc(getSleepTimerLabel())}</span>
+        </button>
+        <button type="button" class="tm-item ${eqOn ? 'active-opt' : ''}" onclick="runPlayerToolAction('eq')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span style="flex:1;">Эквалайзер (EQ)</span>
+            <span class="tm-right-tag">${eqOn ? 'ВКЛ' : 'E'}</span>
+        </button>
+        <button type="button" class="tm-item ${stageOn ? 'active-opt' : ''}" onclick="runPlayerToolAction('stage')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+            <span style="flex:1;">Экран с текстом</span>
+            <span class="tm-right-tag">${stageOn ? 'Открыт' : 'L'}</span>
+        </button>
+        <button type="button" class="tm-item ${lyrOn ? 'active-opt' : ''}" onclick="runPlayerToolAction('lyrics')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+            <span style="flex:1;">Боковая шторка текста</span>
+            <span class="tm-right-tag">${lyrOn ? 'Открыта' : ''}</span>
+        </button>
+    `;
+
+    const anchorRect = (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect)
+        ? ev.currentTarget.getBoundingClientRect()
+        : null;
+
+    sheet.scrollTop = 0;
+    backdrop.classList.add('open');
+    sheet.classList.add('open');
+    sheet.setAttribute('aria-hidden', 'false');
+
+    if (window.innerWidth > 840) {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const menuW = sheet.offsetWidth || 264;
+        const menuH = Math.min(sheet.scrollHeight || 220, vh - 20);
+        let x = anchorRect ? (anchorRect.right - menuW) : (vw - menuW - 14);
+        let y = anchorRect ? (anchorRect.top - menuH - 8) : (vh - menuH - 94);
+        if (x + menuW > vw - 10) x = vw - menuW - 10;
+        if (x < 10) x = 10;
+        if (y < 10) y = 10;
+        sheet.style.left = `${Math.round(x)}px`;
+        sheet.style.top = `${Math.round(y)}px`;
+    } else {
+        sheet.style.left = '';
+        sheet.style.top = '';
+    }
+}

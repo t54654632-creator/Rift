@@ -1,22 +1,22 @@
-# Rift v8.2.20 — Актуальная база (Baseline) и сводка патчей v8.2.16–v8.2.20
+# Rift v8.2.21 — Актуальная база (Baseline) и сводка патчей v8.2.16–v8.2.21
 
-> **Правило работы с патчами:** начиная с **`v8.2.20`**, этот срез является единой точкой отсчёта (clean baseline).
-> Прошлые патчи (`v8.2.15` и ниже, а также промежуточные `v8.2.16`–`v8.2.19`) **не подтягивать и не накатывать повторно** — все их изменения уже объединены в текущем коде. Все следующие обновления строить строго поверх `v8.2.20`.
+> **Правило работы с патчами:** начиная с **`v8.2.21`**, этот срез является единой точкой отсчёта (clean baseline).
+> Прошлые патчи (`v8.2.15` и ниже, а также промежуточные `v8.2.16`–`v8.2.19`) **не подтягивать и не накатывать повторно** — все их изменения уже объединены в текущем коде. Все следующие обновления строить строго поверх `v8.2.21`.
 
 ---
 
 ## 1. Текущая версия и синхронизация билда
 
-* **Версия приложения (`config.py` → `APP_VERSION`):** `8.2.20`
-* **Android (`android/app/build.gradle.kts`):** `versionCode = 840`, `versionName = "8.2.20"`
-* **Android User-Agent (`MainActivity.kt`, `RiftPlaybackService.kt`):** `RiftAndroid/8.2.20`
-* **Веб-шаблон (`web/templates/player.html`):** `v8.2.20`
+* **Версия приложения (`config.py` → `APP_VERSION`):** `8.2.21`
+* **Android (`android/app/build.gradle.kts`):** `versionCode = 841`, `versionName = "8.2.21"`
+* **Android User-Agent (`MainActivity.kt`, `RiftPlaybackService.kt`):** `RiftAndroid/8.2.21`
+* **Веб-шаблон (`web/templates/player.html`):** `v8.2.21`
 * **Стек:** Python (Flask + Waitress + SQLite + PyWebView/WebView2 на Windows), Android (Kotlin + WebView + Chaquopy Python 3.12 + MediaSession/ForegroundService), Vanilla JS/CSS.
 * **Источники:** Яндекс Музыка (320 кбит/с по токену), SoundCloud (без токена, 4-уровневый fallback), YouTube Music (без токена), локальная офлайн-папка (`offline_music/`).
 
 ---
 
-## 2. Объединённые патчи (`v8.2.16` → `v8.2.20`)
+## 2. Объединённые патчи (`v8.2.16` → `v8.2.21`)
 
 ### `v8.2.16` — Оптимизация CPU и RAM (Windows WebView2 + GPU-рендер)
 * **`rift_desktop.py`:**
@@ -64,6 +64,16 @@
   * Добавлен `.tr-dur.dur-empty { opacity: 0.42; }`.
   * Кнопки лайков (`.tr-act-btn.liked`, `.card-like-fab.liked`, `.btn-ghost.liked-btn`) переведены на `var(--accent-nav, var(--accent))`, чтобы сердечки не сливались с фоном при тёмном кастомном акценте.
 
+### `v8.2.21` — Идеальный круг Play, возврат дизлайка и 4 фичи плеера в `⋮`
+* **`web/templates/player.html` и `web/static/css/player.css`:**
+  * Кнопка Play в `Stage` (`.ym-stage-play`), нижней панели и мобильном плеере защищена от сжатия (`flex-shrink: 0`, `min-width/height`, `aspect-ratio: 1 / 1`).
+  * Панель управления `Stage` разделена на 2 аккуратных ряда: транспорт (`.ym-stage-btns`: `Shuffle`, `Prev`, `Play`, `Next`, `Repeat`) и действия (`.ym-stage-sub-btns`: `Дизлайк`, `Лайк`, `Плейлист`, `Офлайн`, `⋮`).
+  * 4 инструмента справа в плеере (`Таймер сна`, `Эквалайзер (EQ)`, `Экран с текстом (Stage)`, `Боковая шторка текста`) убраны в отдельное компактное меню `⋮` (`#btn-player-tools`) рядом с `Очередью` и громкостью.
+  * Кнопка **Дизлайк (`👎`)** возвращена на нижнюю панель плеера (`#btn-np-dislike`) и в строки треков (`.tr-dislike-btn` рядом с лайком).
+* **`web/static/js/player.js`:**
+  * Добавлены `openPlayerToolsMenu()`, `runPlayerToolAction()`, `getSleepTimerLabel()` и `updatePlayerToolsBadge()` для меню инструментов `⋮` (таймер сна переключается прямо внутри меню с живым счётчиком минут).
+  * Добавлена безопасная проверка `?.` для скрытых кнопок `#btn-lyrics` / `#btn-queue`.
+
 ---
 
 ## 3. Хоткеи и управление (актуально для `v8.2.20`)
@@ -98,7 +108,7 @@
 9. `web/static/css/player.css` — стили, темы (`OLED` / `Тёмная` / кастомная), пресеты (`Качество` / `Производительность`)
 10. `web/static/js/player.js` — вся клиентская логика, EQ Web Audio, караоке-синхронизация, меню `⋮`, хоткеи
 11. `web/static/js/island.js` — клиент мини-островка
-12. `android/app/build.gradle.kts` — Gradle + Chaquopy Python 3.12 (`versionCode = 840`)
+12. `android/app/build.gradle.kts` — Gradle + Chaquopy Python 3.12 (`versionCode = 841`)
 13. `android/app/src/main/python/android_entry.py` — запуск локального сервера Rift внутри Android
 14. `android/app/src/main/java/com/rift/music/MainActivity.kt` — WebView + JS Bridge + media keys
 15. `android/app/src/main/java/com/rift/music/RiftPlaybackService.kt` — Foreground Service + MediaSession (Galaxy Buds 3 / AVRCP)
@@ -121,5 +131,5 @@
 4. Проверить синтаксис Python (`ast.parse`), баланс скобок CSS и валидацию JS.
 5. Запушить и собрать релиз:
    ```powershell
-   git add .; git commit -m "Rift v8.2.20: baseline + consolidated patches v8.2.16-v8.2.20"; git push origin main; git tag -f v8.2.20; git push -f origin v8.2.20
+   git add .; git commit -m "Rift v8.2.21: move 4 player tools to 3-dots, restore dislike, fix Stage play button"; git push origin main; git tag -f v8.2.21; git push -f origin v8.2.21
    ```

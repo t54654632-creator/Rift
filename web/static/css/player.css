@@ -3833,3 +3833,137 @@ body.theme-dark .track-menu-sheet {
 .btn-ghost.liked-btn {
     color: var(--accent-nav, var(--accent));
 }
+
+
+/* ==============================================================================
+   RIFT v8.2.21 — PERFECT CIRCLE PLAY BUTTON, RESTORED DISLIKE & TOOLS 3-DOTS MENU
+   ============================================================================== */
+.play-btn,
+.ym-stage-play,
+.fs-play-big {
+    flex-shrink: 0 !important;
+    aspect-ratio: 1 / 1;
+}
+.ym-stage-play {
+    width: 52px !important;
+    height: 52px !important;
+    min-width: 52px !important;
+    min-height: 52px !important;
+    padding: 0;
+}
+.ym-stage-btns {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    flex-wrap: nowrap;
+}
+.ym-stage-sub-btns {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    margin-top: 2px;
+}
+.ym-stage-sub-btns .tr-act-btn {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+}
+
+/* Player bar: compact right side (Queue + ⋮ Tools + Volume) frees space for left & center */
+.player-bar {
+    grid-template-columns: minmax(320px, 450px) minmax(260px, 1fr) minmax(195px, 230px);
+}
+#btn-player-tools.has-badge {
+    width: auto;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+/* Restored Dislike button next to Like in track rows */
+.track-row {
+    grid-template-columns: 30px 44px 1fr auto auto auto auto !important;
+    gap: 8px !important;
+}
+.tm-tools-head {
+    padding: 6px 10px 7px;
+    margin-bottom: 3px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-sub);
+    border-bottom: 1px solid var(--border);
+}
+.tm-right-tag {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-muted);
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.06);
+}
+.tm-item.active-opt .tm-right-tag {
+    color: inherit;
+    background: rgba(0, 245, 212, 0.14);
+}
+body.theme-dark .tm-item.active-opt .tm-right-tag {
+    background: rgba(255, 255, 255, 0.14);
+}
+
+@media (max-width: 1160px) {
+    #btn-np-add-pl,
+    #btn-np-dl {
+        display: none;
+    }
+}
+@media (max-width: 900px) {
+    .ym-stage-btns {
+        max-width: 310px;
+        gap: 10px;
+        justify-content: space-between;
+    }
+    .ym-stage-play {
+        width: 54px !important;
+        height: 54px !important;
+        min-width: 54px !important;
+        min-height: 54px !important;
+    }
+    .ym-stage-sub-btns {
+        width: 100%;
+        max-width: 300px;
+        margin: 0 auto;
+        justify-content: space-between;
+        gap: 6px;
+    }
+}
+@media (max-width: 840px) {
+    .player-bar {
+        grid-template-columns: 1fr auto;
+    }
+    #btn-np-dislike {
+        display: flex !important;
+    }
+    .track-row {
+        grid-template-columns: 20px 42px 1fr auto auto auto !important;
+        gap: 6px !important;
+        padding: 7px 8px !important;
+    }
+    .track-row .tr-act-btn {
+        width: 28px;
+        height: 28px;
+    }
+}
+@media (max-width: 440px) {
+    .track-row {
+        grid-template-columns: 18px 40px 1fr auto auto auto !important;
+        gap: 4px !important;
+        padding: 7px 6px !important;
+    }
+    .track-row .tr-act-btn {
+        width: 26px;
+        height: 26px;
+    }
+}
