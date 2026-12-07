@@ -3726,3 +3726,110 @@ body.theme-dark .tm-item.active-opt svg {
         padding: 7px 6px !important;
     }
 }
+
+
+/* ==============================================================================
+   RIFT v8.2.18 — PLAYER BAR META WIDTH FIX (TITLE + ARTIST + SOURCE ALWAYS VISIBLE)
+   ============================================================================== */
+.player-bar {
+    grid-template-columns: minmax(310px, 440px) minmax(260px, 1fr) minmax(200px, 245px);
+}
+.player-left {
+    gap: 10px;
+}
+.np-meta {
+    flex: 1 1 160px;
+    min-width: 135px;
+    overflow: hidden;
+}
+.np-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+.np-actions .tr-act-btn {
+    width: 30px;
+    height: 30px;
+}
+@media (max-width: 1080px) {
+    #btn-np-add-pl,
+    #btn-np-dl {
+        display: none;
+    }
+}
+@media (max-width: 840px) {
+    .player-bar {
+        grid-template-columns: 1fr auto;
+    }
+    .np-meta {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    #btn-np-add-pl,
+    #btn-np-dl,
+    #btn-np-more {
+        display: none;
+    }
+}
+
+
+/* ==============================================================================
+   RIFT v8.2.19 — SOLID NON-CLIPPING 3-DOTS MENU (COMPACT HEIGHT & ZERO BLEED)
+   ============================================================================== */
+.track-menu-sheet {
+    background: #11121a !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    max-height: calc(100vh - 20px);
+    padding: 5px;
+    border-color: rgba(255, 255, 255, 0.14);
+}
+body.theme-dark .track-menu-sheet {
+    background: #0b0b10 !important;
+    border-color: rgba(255, 255, 255, 0.11);
+}
+.tm-head {
+    padding: 5px 8px 6px;
+    margin-bottom: 3px;
+}
+.tm-cover {
+    width: 34px;
+    height: 34px;
+}
+.tm-stats-box {
+    gap: 5px;
+    padding: 4px 8px 6px;
+    margin-bottom: 3px;
+}
+.tm-item {
+    padding: 6px 9px;
+    font-size: 12.5px;
+    gap: 9px;
+}
+.tm-sep {
+    margin: 3px 6px;
+}
+@media (max-width: 840px) {
+    .tm-item {
+        padding: 10px 12px;
+        font-size: 14px;
+    }
+    .tm-cover {
+        width: 44px;
+        height: 44px;
+    }
+}
+
+
+/* ==============================================================================
+   RIFT v8.2.20 — UNKNOWN DURATION DASH & DARK-ACCENT HEART VISIBILITY FIX
+   ============================================================================== */
+.tr-dur.dur-empty {
+    opacity: 0.42;
+}
+.tr-act-btn.liked,
+.card-like-fab.liked,
+.btn-ghost.liked-btn {
+    color: var(--accent-nav, var(--accent));
+}

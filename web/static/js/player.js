@@ -27,6 +27,11 @@ function coverImgSrc(url, trackId = '', entityType = '', entityId = '') {
         return DEFAULT_COVER;
     }
     if (u.startsWith('data:') || u.startsWith('/api/img_proxy') || u.startsWith('/api/offline/cover/') || u.startsWith('/api/custom_media/')) return u;
+    if (/^https?:\/\/[^/]*sndcdn\.com\//i.test(u)) {
+        u = u.replace(/-(?:large|t200x200|t300x300)\./i, '-t500x500.');
+    } else if (/^https?:\/\/avatars\.yandex\.net\//i.test(u)) {
+        u = u.replace(/\/(?:50x50|100x100|200x200|%%)(?=$|\?)/i, '/400x400');
+    }
     if (/^https?:\/\/([^/]*\.)?(googleusercontent\.com|ggpht\.com|ytimg\.com|gstatic\.com|youtube\.com)(\/|$)/i.test(u)) {
         return `/api/img_proxy?url=${encodeURIComponent(u)}${tid ? '&tid=' + encodeURIComponent(tid) : ''}`;
     }
@@ -212,6 +217,12 @@ function fmtTime(sec) {
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60).toString().padStart(2, '0');
     return `${m}:${s}`;
+}
+
+function fmtTrackDur(sec) {
+    const n = Number(sec || 0);
+    if (!n || isNaN(n) || !isFinite(n) || n <= 0) return '—';
+    return fmtTime(n);
 }
 
 function toast(msg, warn = false) {
@@ -1017,6 +1028,7 @@ function updateMediaSession(track) {
 window.addEventListener('keydown', (e) => {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || e.target.isContentEditable) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     else if (e.code === 'ArrowRight') {
         e.preventDefault();
@@ -1026,19 +1038,22 @@ window.addEventListener('keydown', (e) => {
         e.preventDefault();
         if (e.shiftKey) prevTrack();
         else audio.currentTime = Math.max(0, audio.currentTime - 5);
-    } else if (e.key.toLowerCase() === 'm') toggleMute();
-    else if (e.key.toLowerCase() === 'l') toggleYmStage();
-    else if (e.key.toLowerCase() === 'e') openEqModal();
-    else if (e.key.toLowerCase() === 'd') toggleCurrentDislike();
-    else if (e.key === 'Escape') {
+    } else if (e.code === 'KeyM') toggleMute();
+    else if (e.code === 'KeyL') toggleYmStage();
+    else if (e.code === 'KeyE') openEqModal();
+    else if (e.code === 'KeyD') toggleCurrentDislike();
+    else if (e.code === 'Escape' || e.key === 'Escape') {
+        closeTrackMenu();
+        closeDrawer();
         closeYmStage();
         closeModal('modal-eq');
         closeModal('modal-settings');
         closeModal('modal-wave-tuner');
+        closeModal('modal-wifi-sync');
+        closeModal('modal-import-url');
         closeModal('modal-create-pl');
         closeModal('modal-add-pl');
         closeModal('modal-custom-cover');
-        closeTrackMenu();
     }
 });
 
@@ -2306,7 +2321,7 @@ function renderTrackListHtml(tracks, opts = {}) {
                 <button class="tr-act-btn tr-more-btn" title="Ещё: очередь, скачать, плейлист, статистика" onclick="event.stopPropagation(); openTrackMenu(event, '${listKey}', ${i}, ${plArg})">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
                 </button>
-                <div class="tr-dur tabular">${fmtTime(t.duration)}</div>
+                <div class="tr-dur tabular ${!t.duration ? 'dur-empty' : ''}">${fmtTrackDur(t.duration)}</div>
             </div>
         `;
     }).join('')}</div>`;
@@ -4024,8 +4039,37 @@ audio.addEventListener('playing', () => pushPlayerStateToIsland(true));
 audio.addEventListener('pause', () => pushPlayerStateToIsland(true));
 audio.addEventListener('seeked', () => pushPlayerStateToIsland(true));
 audio.addEventListener('loadedmetadata', () => {
-    pushPlayerStateToIsland(true);
     const cur = getCurrentTrack();
+    if (cur && cur.source !== 'radio' && audio.duration && isFinite(audio.duration) && audio.duration > 1) {
+        const realDur = Math.round(audio.duration);
+        if (!cur.duration || cur.duration <= 0) {
+            cur.duration = realDur;
+            Object.values(state.trackLists || {}).forEach(list => {
+                if (!Array.isArray(list)) return;
+                list.forEach(item => {
+                    if (item && item.id === cur.id && (!item.duration || item.duration <= 0)) {
+                        item.duration = realDur;
+                    }
+                });
+            });
+            document.querySelectorAll('.track-row').forEach(row => {
+                if (row.dataset.tid !== cur.id) return;
+                const durEl = row.querySelector('.tr-dur');
+                if (durEl) {
+                    durEl.textContent = fmtTime(realDur);
+                    durEl.classList.remove('dur-empty');
+                }
+            });
+            if (cur.source !== 'local') {
+                fetch('/api/track/duration', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ track_id: cur.id, duration: realDur }),
+                }).catch(() => {});
+            }
+        }
+    }
+    pushPlayerStateToIsland(true);
     if (cur && state.lrcIsEstimated && audio.duration && Math.abs(audio.duration - state.lrcLoadedDuration) > 6) {
         loadLyricsDrawer(cur);
     }
@@ -5370,40 +5414,52 @@ function openTrackMenuForTrack(ev, track, playlistId = null) {
         </button>` : ''}
     `;
 
-    // Позиционируем всплывающее меню на ПК рядом с кнопкой / курсором (без выхода за края экрана)
-    if (window.innerWidth > 840) {
-        const vw = window.innerWidth;
-        const vh = window.innerHeight;
-        const menuW = 264;
-        const estH = Math.min(430, sheet.scrollHeight || 390);
-        let x = (ev && ev.clientX) ? ev.clientX : vw / 2;
-        let y = (ev && ev.clientY) ? ev.clientY : vh / 2;
-        if (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect && ev.type !== 'contextmenu') {
-            const rc = ev.currentTarget.getBoundingClientRect();
-            x = rc.right - menuW;
-            y = rc.bottom + 6;
-        }
-        if (x + menuW > vw - 10) x = vw - menuW - 10;
-        if (x < 10) x = 10;
-        if (y + estH > vh - 12) y = Math.max(10, vh - estH - 12);
-        sheet.style.left = `${Math.round(x)}px`;
-        sheet.style.top = `${Math.round(y)}px`;
-    } else {
-        sheet.style.left = '';
-        sheet.style.top = '';
-    }
+    const anchorRect = (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect && ev.type !== 'contextmenu')
+        ? ev.currentTarget.getBoundingClientRect()
+        : null;
+    const anchorX = (ev && typeof ev.clientX === 'number') ? ev.clientX : window.innerWidth / 2;
+    const anchorY = (ev && typeof ev.clientY === 'number') ? ev.clientY : window.innerHeight / 2;
 
+    const placeMenu = () => {
+        if (window.innerWidth > 840) {
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const menuW = sheet.offsetWidth || 264;
+            const menuH = Math.min(sheet.scrollHeight || 380, vh - 20);
+            let x = anchorRect ? (anchorRect.right - menuW) : anchorX;
+            let y = anchorRect ? (anchorRect.bottom + 6) : anchorY;
+            // Если кнопка в нижней части экрана — открываем меню вверх над ней
+            if (y + menuH > vh - 10) {
+                y = anchorRect ? (anchorRect.top - menuH - 6) : (vh - menuH - 10);
+            }
+            if (x + menuW > vw - 10) x = vw - menuW - 10;
+            if (x < 10) x = 10;
+            if (y + menuH > vh - 10) y = vh - menuH - 10;
+            if (y < 10) y = 10;
+            sheet.style.left = `${Math.round(x)}px`;
+            sheet.style.top = `${Math.round(y)}px`;
+        } else {
+            sheet.style.left = '';
+            sheet.style.top = '';
+        }
+    };
+
+    sheet.scrollTop = 0;
     backdrop.classList.add('open');
     sheet.classList.add('open');
     sheet.setAttribute('aria-hidden', 'false');
+    placeMenu();
 
-    // Догружаем актуальную статистику трека (прослушивания + лайки) прямо в открытую менюшку
+    // Догружаем актуальную статистику трека (прослушивания + лайки) и пересчитываем позицию, чтобы низ не обрезался
     if (!cachedStats && track.source !== 'local') {
         const openedTid = track.id;
         fetchTrackStats(track).then((stats) => {
             if (!_trackMenuCtx || _trackMenuCtx.track.id !== openedTid) return;
             const stBox = document.getElementById('tm-stats-box');
-            if (stBox) stBox.innerHTML = buildTrackMenuStatsHtml(track, stats, false);
+            if (stBox) {
+                stBox.innerHTML = buildTrackMenuStatsHtml(track, stats, false);
+                placeMenu();
+            }
         });
     }
 }

@@ -2005,7 +2005,7 @@ def api_taste_for_you():
 
 @app.route("/api/home")
 def api_home():
-    cached = cache_get(_data_cache, "home_feed")
+    cached = cache_get(_data_cache, "home_feed_v2")
     if cached is not None:
         return jsonify(cached)
 
@@ -2070,6 +2070,7 @@ def api_home():
     for t in trending_tracks:
         dedup.setdefault(t["id"], t)
     trending_tracks = list(dedup.values())[:24]
+    _fill_missing_ytm_durations(trending_tracks, max_song_lookups=12)
 
     save_tracks_bulk(trending_tracks)
     payload = {
@@ -2077,7 +2078,7 @@ def api_home():
         "artists": top_artists[:10],
         "albums": picks_albums[:10],
     }
-    cache_set(_data_cache, "home_feed", payload, DATA_CACHE_TTL)
+    cache_set(_data_cache, "home_feed_v2", payload, DATA_CACHE_TTL)
     return jsonify(payload)
 
 
@@ -2399,17 +2400,15 @@ def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "") -> dict | Non
         }
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False) or {}
-        fmts = info.get("formats") or []
-        chosen = None
-        for f in reversed(fmts):
-            if not isinstance(f, dict) or not f.get("url"):
-                continue
+        fmts = [f for f in (info.get("formats") or []) if isinstance(f, dict) and f.get("url") and f.get("acodec") != "none"]
+        def _sc_fmt_rank(f: dict) -> tuple:
+            abr = float(f.get("abr") or f.get("tbr") or 0.0)
             proto = str(f.get("protocol") or "").lower()
-            if proto in ("http", "https") and f.get("acodec") != "none":
-                chosen = f
-                break
-        if not chosen:
-            chosen = info if info.get("url") else (fmts[-1] if fmts else None)
+            is_direct = 1 if proto in ("http", "https") else 0
+            ext_w = 2 if str(f.get("ext") or "").lower() in ("mp3", "m4a", "aac") else (1 if str(f.get("ext") or "").lower() == "opus" else 0)
+            # Всегда выбираем максимальный битрейт (если битрейт >= 128k — предпочитаем прямой поток)
+            return (1 if abr >= 128 else 0, abr, is_direct, ext_w)
+        chosen = max(fmts, key=_sc_fmt_rank) if fmts else (info if info.get("url") else None)
         if not chosen or not chosen.get("url"):
             return None
         stream_url = str(chosen["url"])
@@ -3028,7 +3027,156 @@ def _attach_ytm_inline_views(track: dict | None, raw_item: dict) -> dict | None:
         plays = _parse_compact_count(v)
         if plays > 0:
             track["plays"] = plays
+    if not int(track.get("duration") or 0):
+        d_sec = raw_item.get("duration_seconds") or raw_item.get("lengthSeconds") or 0
+        if not d_sec:
+            d_str = raw_item.get("duration") or raw_item.get("length") or ""
+            if d_str:
+                d_sec = parse_duration_seconds(d_str)
+        if d_sec and int(d_sec) > 0:
+            track["duration"] = int(d_sec)
     return track
+
+
+def _fill_missing_ytm_durations(
+    tracks: list[dict],
+    songs_browse_id: str = "",
+    max_song_lookups: int = 12,
+) -> list[dict]:
+    """Дозаполняет duration==0 у YTM-треков (страница артиста, чарты, альбомы) из БД, плейлиста артиста или get_song."""
+    if not tracks:
+        return tracks
+
+    missing = [
+        t for t in tracks
+        if isinstance(t, dict)
+        and t.get("id")
+        and int(t.get("duration") or 0) <= 0
+        and not str(t.get("id")).startswith(("ym_", "sc_", "local_", "radio_"))
+    ]
+    if not missing:
+        return tracks
+
+    # 1. Проверяем кэш и локальную БД SQLite (мгновенно, без сети)
+    still_missing: list[dict] = []
+    need_db_ids: list[str] = []
+    for t in missing:
+        tid = str(t["id"])
+        cd = cache_get(_data_cache, f"ytm_dur:{tid}")
+        if cd and int(cd) > 0:
+            t["duration"] = int(cd)
+        else:
+            still_missing.append(t)
+            need_db_ids.append(tid)
+
+    if need_db_ids:
+        try:
+            with get_db() as conn:
+                placeholders = ",".join("?" for _ in need_db_ids)
+                rows = conn.execute(
+                    f"SELECT id, duration FROM tracks WHERE id IN ({placeholders}) AND duration > 0",
+                    need_db_ids,
+                ).fetchall()
+            db_map = {str(r["id"]): int(r["duration"]) for r in rows if int(r["duration"] or 0) > 0}
+            for t in still_missing:
+                d = db_map.get(str(t["id"]))
+                if d:
+                    t["duration"] = d
+                    cache_set(_data_cache, f"ytm_dur:{t['id']}", d, DATA_CACHE_TTL * 6)
+        except Exception as exc:
+            log.debug("DB duration lookup skipped: %s", exc)
+
+    still_missing = [t for t in still_missing if int(t.get("duration") or 0) <= 0]
+    if not still_missing:
+        return tracks
+
+    # 2. Если есть playlist browseId треков артиста (YTM get_artist -> songs.browseId) — одним запросом получаем все длительности!
+    if songs_browse_id:
+        ytm = get_ytm()
+        pl_dur_map: dict[str, int] = {}
+        for pl_id_cand in (songs_browse_id, songs_browse_id[2:] if songs_browse_id.startswith("VL") else ""):
+            if not pl_id_cand:
+                continue
+            try:
+                pl = ytm.get_playlist(pl_id_cand, limit=30) or {}
+                for it in pl.get("tracks") or []:
+                    if not isinstance(it, dict):
+                        continue
+                    vid = str(it.get("videoId") or "").strip()
+                    if not vid:
+                        continue
+                    d = int(it.get("duration_seconds") or 0) or parse_duration_seconds(it.get("duration") or "")
+                    if d > 0:
+                        pl_dur_map[vid] = d
+                if pl_dur_map:
+                    break
+            except Exception as exc:
+                log.debug("YTM artist songs playlist duration lookup (%s) skipped: %s", pl_id_cand, exc)
+
+        if pl_dur_map:
+            for t in still_missing:
+                d = pl_dur_map.get(str(t["id"]))
+                if d and d > 0:
+                    t["duration"] = d
+                    cache_set(_data_cache, f"ytm_dur:{t['id']}", d, DATA_CACHE_TTL * 6)
+
+    still_missing = [t for t in still_missing if int(t.get("duration") or 0) <= 0]
+    if not still_missing or max_song_lookups <= 0:
+        return tracks
+
+    # 3. Параллельно дотягиваем оставшиеся через get_song(vid) -> videoDetails.lengthSeconds
+    ytm = get_ytm()
+
+    def _lookup_one(vid: str) -> tuple[str, int]:
+        try:
+            song = ytm.get_song(vid) or {}
+            vd = song.get("videoDetails") or {}
+            sec = int(vd.get("lengthSeconds") or 0)
+            return vid, max(0, sec)
+        except Exception:
+            return vid, 0
+
+    target_batch = still_missing[:max_song_lookups]
+    futs = [_search_pool.submit(_lookup_one, str(t["id"])) for t in target_batch]
+    resolved: dict[str, int] = {}
+    for fut in futs:
+        try:
+            vid, sec = fut.result(timeout=5)
+            if sec > 0:
+                resolved[vid] = sec
+                cache_set(_data_cache, f"ytm_dur:{vid}", sec, DATA_CACHE_TTL * 6)
+        except Exception:
+            continue
+
+    for t in target_batch:
+        d = resolved.get(str(t["id"]))
+        if d and d > 0:
+            t["duration"] = d
+
+    return tracks
+
+
+@app.route("/api/track/duration", methods=["POST"])
+def api_track_duration():
+    """Сохраняет реальную длительность трека, узнанную аудиоплеером при воспроизведении."""
+    data = request.get_json(silent=True) or {}
+    tid = str(data.get("track_id") or "").strip()
+    try:
+        dur = int(round(float(data.get("duration") or 0)))
+    except Exception:
+        dur = 0
+    if not tid or dur <= 0 or dur > 43200:
+        return jsonify({"ok": False}), 400
+    cache_set(_data_cache, f"ytm_dur:{tid}", dur, DATA_CACHE_TTL * 6)
+    try:
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE tracks SET duration = ? WHERE id = ? AND (duration IS NULL OR duration <= 0)",
+                (dur, tid),
+            )
+    except Exception as exc:
+        log.debug("api_track_duration db update skipped (%s): %s", tid, exc)
+    return jsonify({"ok": True, "track_id": tid, "duration": dur})
 
 
 def _fetch_yt_watch_likes_and_views(video_id: str) -> tuple[int, int]:
@@ -3521,7 +3669,7 @@ def api_artist_resolve():
 def api_artist(artist_id: str):
     prefer_ym = request.args.get("prefer_ym") == "1"
     name_hint = request.args.get("name", "").strip()
-    cache_key = f"artist_v87:{artist_id}:{int(prefer_ym)}"
+    cache_key = f"artist_v88:{artist_id}:{int(prefer_ym)}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -3569,6 +3717,11 @@ def api_artist(artist_id: str):
             t = _attach_ytm_inline_views(normalize_ytm_track(it, fallback_cover=cover), it)
             if t:
                 tracks.append(t)
+        _fill_missing_ytm_durations(
+            tracks,
+            songs_browse_id=str(songs_block.get("browseId") or ""),
+            max_song_lookups=12,
+        )
 
         albums = []
         for sec_key in ("albums", "singles"):
@@ -3599,7 +3752,7 @@ def api_artist(artist_id: str):
 
 @app.route("/api/album/<album_id>")
 def api_album(album_id: str):
-    cache_key = f"album_v73:{album_id}"
+    cache_key = f"album_v88:{album_id}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -3630,6 +3783,7 @@ def api_album(album_id: str):
                     t["artist"] = artist_name
                 tracks.append(t)
 
+        _fill_missing_ytm_durations(tracks, max_song_lookups=10)
         save_tracks_bulk(tracks)
         payload = {
             "id": album_id,
@@ -4388,6 +4542,56 @@ def api_lyrics(track_id: str):
     return jsonify(empty)
 
 
+
+def _extract_stream_info_hq(
+    track_id: str,
+    force_refresh: bool = False,
+    source_url: str = "",
+    exclude_profiles: set[str] | None = None,
+) -> dict:
+    """Гарантирует максимальный доступный битрейт (320k для ЯМ, bestaudio для YTM/SC)."""
+    tid = str(track_id or "").strip()
+    if tid.startswith("ym_"):
+        if not force_refresh:
+            cached = cache_get(_stream_cache, tid)
+            if cached is not None:
+                return cached
+        ym_c = get_ym_client()
+        if ym_c is not None:
+            try:
+                raw_id = tid[3:]
+                infos = ym_c.tracks_download_info(raw_id, get_direct_links=True) or []
+                if not infos and ":" in raw_id:
+                    infos = ym_c.tracks_download_info(raw_id.split(":", 1)[0], get_direct_links=True) or []
+                if infos:
+                    best = max(
+                        infos,
+                        key=lambda d: (
+                            int(getattr(d, "bitrate_in_kbps", 0) or 0),
+                            1 if str(getattr(d, "codec", "") or "").lower() == "mp3" else 0,
+                        ),
+                    )
+                    direct = getattr(best, "direct_link", None) or (best.get_direct_link() if hasattr(best, "get_direct_link") else "")
+                    if direct:
+                        codec = str(getattr(best, "codec", "mp3") or "mp3").lower()
+                        meta = {
+                            "url": str(direct),
+                            "headers": {"User-Agent": HTTP_SESSION.headers["User-Agent"]},
+                            "ext": "m4a" if codec == "aac" else "mp3",
+                            "content_type": "audio/mp4" if codec == "aac" else "audio/mpeg",
+                            "is_hls": False,
+                            "bitrate": int(getattr(best, "bitrate_in_kbps", 0) or 0),
+                        }
+                        cache_set(_stream_cache, tid, meta, STREAM_CACHE_TTL)
+                        return meta
+            except Exception as exc:
+                log.debug("YM HQ direct stream fallback (%s): %s", tid, exc)
+    kwargs = {"force_refresh": force_refresh, "source_url": source_url}
+    if exclude_profiles is not None:
+        kwargs["exclude_profiles"] = exclude_profiles
+    return extract_stream_info(tid, **kwargs)
+
+
 def _prefetch_audio_bytes_sync(track_id: str, meta: dict, source_url: str = "") -> None:
     if hls_cache_get(track_id) is not None:
         return
@@ -4448,7 +4652,7 @@ def api_prefetch(track_id: str):
 
     def _job():
         try:
-            meta = extract_stream_info(track_id, force_refresh=False, source_url=source_url)
+            meta = _extract_stream_info_hq(track_id, force_refresh=False, source_url=source_url)
             if not meta_only:
                 _prefetch_audio_bytes_sync(track_id, meta, source_url)
         except Exception as _exc:
@@ -4480,7 +4684,7 @@ def api_stream(track_id: str):
             return serve_bytes_with_range(cached_hls[0], cached_hls[1], range_header)
 
     try:
-        meta = extract_stream_info(track_id, force_refresh=force_refresh, source_url=source_url)
+        meta = _extract_stream_info_hq(track_id, force_refresh=force_refresh, source_url=source_url)
     except Exception as e:
         meta = _sc_ytdlp_stream_fallback(track_id, source_url) if track_id.startswith("sc_") else None
         if meta is None:
@@ -4697,26 +4901,38 @@ def _img_cache_set(key: str, data: bytes, ctype: str, ttl: float = 3600.0) -> No
 
 
 def _build_image_fallback_urls(url: str, tid: str = "") -> list[str]:
-    """Строит цепочку резервных URL для обложек YTM/Google (решает 403/404/429 и ресайз-ошибки в Германии/ЕС)."""
+    """Строит цепочку URL для обложек в максимальном HD-качестве с резервами для ЕС/Германии."""
     candidates: list[str] = []
 
     def _push(u: str) -> None:
         if u and u not in candidates:
             candidates.append(u)
 
-    _push(url)
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower()
 
-    # Google UserContent / ggpht (обложки альбомов, треков и аватары артистов YTM)
+    # Google UserContent / ggpht: сначала апскейлим мелкие 60x60 / 120x120 превью YTM до чётких 544x544!
     if host.endswith("googleusercontent.com") or host.endswith("ggpht.com"):
         base_no_size = re.sub(r"=[a-zA-Z0-9_-]+$", "", url)
         if base_no_size != url:
-            _push(base_no_size + "=s480")
+            _push(base_no_size + "=w544-h544-l90-rj")
+            _push(base_no_size + "=s544")
+            _push(url)
             _push(base_no_size + "=w400-h400-l90-rj")
             _push(base_no_size + "=s0")
         else:
-            _push(url + "=s480")
+            _push(url + "=s544")
+            _push(url)
+    elif host.endswith("sndcdn.com"):
+        hd_sc = re.sub(r"-(?:large|t200x200|t300x300)\.", "-t500x500.", url, flags=re.I)
+        _push(hd_sc)
+        _push(url)
+    elif host.endswith("yandex.net"):
+        hd_ym = re.sub(r"/(?:50x50|100x100|200x200|%%)(?=$|\?)", "/400x400", url)
+        _push(hd_ym)
+        _push(url)
+    else:
+        _push(url)
 
         # Взаимозаменяемые хосты для аватаров артистов (yt3.ggpht.com <-> yt3.googleusercontent.com)
         if host == "yt3.ggpht.com":
@@ -4763,7 +4979,7 @@ def api_img_proxy():
     if parsed.scheme not in ("http", "https") or not allowed:
         return Response(status=403)
 
-    cache_key = f"{url}|{tid}"
+    cache_key = f"hd2:{url}|{tid}"
     cached = _img_cache_get(cache_key)
     if cached is not None:
         return Response(
@@ -6231,7 +6447,7 @@ def _download_track_to_offline(track: dict) -> dict:
                 f.write(audio_bytes)
             os.replace(tmp_path, final_path)
         else:
-            meta = extract_stream_info(tid, force_refresh=False, source_url=source_url)
+            meta = _extract_stream_info_hq(tid, force_refresh=False, source_url=source_url)
             if meta.get("is_cached_bytes"):
                 c2 = hls_cache_get(tid)
                 if c2 and c2[0]:
