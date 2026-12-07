@@ -111,6 +111,7 @@ const state = {
     likedAlbums: [],
     likedAlbumSet: new Set(),
     albumCache: {},
+    trackStatsCache: {},
     customCovers: {},
     activeAlbumId: null,
     activeArtistId: null,
@@ -644,6 +645,7 @@ async function playIndex(idx, isRetry = false) {
     updateCurrentOfflineIcon();
     extractDominantColor(track.cover);
     highlightActiveTrackRows();
+    loadCurrentTrackStats(track);
 
     ensureEqAudioGraph();
     audio.loop = (state.repeatMode === 'one');
@@ -1036,6 +1038,7 @@ window.addEventListener('keydown', (e) => {
         closeModal('modal-create-pl');
         closeModal('modal-add-pl');
         closeModal('modal-custom-cover');
+        closeTrackMenu();
     }
 });
 
@@ -2246,6 +2249,27 @@ function badgeMeta(source) {
     return { cls: 'ytm', text: 'YTM' };
 }
 
+function formatCompactCount(num) {
+    const n = Number(num || 0);
+    if (!n || isNaN(n) || n <= 0) return '';
+    if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(n >= 10_000_000_000 ? 0 : 1).replace(/\.0$/, '') + 'B';
+    if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1).replace(/\.0$/, '') + 'M';
+    if (n >= 1_000) return (n / 1_000).toFixed(n >= 10_000 ? 0 : 1).replace(/\.0$/, '') + 'K';
+    return String(Math.round(n));
+}
+
+function renderInlineTrackStatsHtml(t) {
+    if (!t) return '';
+    const cached = state.trackStatsCache[t.id];
+    const plays = Number((cached && cached.plays) || t.plays || 0);
+    const likes = Number((cached && cached.likes) || t.likes || 0);
+    if (!plays && !likes) return '';
+    const parts = [];
+    if (plays > 0) parts.push(`<span class="st-plays" title="Прослушиваний: ${plays.toLocaleString('ru-RU')}">▶ ${formatCompactCount(plays)}</span>`);
+    if (likes > 0) parts.push(`<span class="st-likes" title="Лайков: ${likes.toLocaleString('ru-RU')}">♥ ${formatCompactCount(likes)}</span>`);
+    return `<span class="tr-stats-inline tabular">${parts.join('')}</span>`;
+}
+
 function renderTrackListHtml(tracks, opts = {}) {
     const listKey = registerTrackList(tracks || [], opts.listKey || null);
     state.viewTrackList = state.trackLists[listKey];
@@ -2253,15 +2277,16 @@ function renderTrackListHtml(tracks, opts = {}) {
         return `<div class="empty-box"><strong>Список пуст</strong>${esc(opts.emptyText || 'Треки появятся здесь.')}</div>`;
     }
     const cur = getCurrentTrack();
+    const plArg = opts.playlistId ? String(opts.playlistId) : 'null';
     return `<div class="track-list">${tracks.map((t, i) => {
         const active = cur && cur.id === t.id;
         const liked = state.likedSet.has(t.id);
         const downloaded = isTrackOffline(t.id);
-        const downloading = state.offlineDownloadingSet.has(t.id);
         const bm = badgeMeta(t.source);
         const sizeLabel = (opts.offlineView && t.size_bytes) ? ` · ${fmtBytes(t.size_bytes)}` : '';
+        const inlineStats = renderInlineTrackStatsHtml(t);
         return `
-            <div class="track-row ${active ? 'active' : ''} src-${bm.cls}" data-tid="${esc(t.id)}" onclick="playFromList('${listKey}', ${i})" oncontextmenu="event.preventDefault(); openCustomCoverModal('track', '${esc(t.id)}', '${esc(t.title)}', '${esc(t.cover || '')}', false)">
+            <div class="track-row ${active ? 'active' : ''} src-${bm.cls}" data-tid="${esc(t.id)}" onclick="playFromList('${listKey}', ${i})" oncontextmenu="event.preventDefault(); openTrackMenu(event, '${listKey}', ${i}, ${plArg})">
                 <div class="tr-idx tabular">${i + 1}</div>
                 <div class="tr-cover-wrap">
                     <img class="tr-cover" src="${esc(coverImgSrc(t.cover, t.id))}" data-tid="${esc(t.id)}" onerror="riftImgErr(this)" loading="lazy" alt="">
@@ -2272,31 +2297,15 @@ function renderTrackListHtml(tracks, opts = {}) {
                     <div class="tr-sub">
                         <span class="src-badge ${bm.cls}">${bm.text}</span>
                         ${downloaded ? '<span class="offline-dot" title="Сохранено в офлайн-папке"></span>' : ''}
-                        <span class="tr-artist-link" title="Открыть исполнителя" onclick="event.stopPropagation(); openArtistFromTrack('${esc(t.artist_id || '')}', '${esc(t.artist)}')">${esc(t.artist)}</span>${t.album ? `<span> · ${esc(t.album)}</span>` : ''}${sizeLabel ? `<span>${esc(sizeLabel)}</span>` : ''}
+                        <span class="tr-artist-link" title="Открыть исполнителя" onclick="event.stopPropagation(); openArtistFromTrack('${esc(t.artist_id || '')}', '${esc(t.artist)}')">${esc(t.artist)}</span>${t.album ? `<span> · ${esc(t.album)}</span>` : ''}${sizeLabel ? `<span>${esc(sizeLabel)}</span>` : ''}${inlineStats}
                     </div>
                 </div>
-                <button class="tr-act-btn wave-btn" title="Моя волна по этой песне" onclick="event.stopPropagation(); launchWaveByTrack(getTrackFromList('${listKey}', ${i}))">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
-                </button>
-                <button class="tr-act-btn wave-btn" title="Моя волна по исполнителю ${esc(t.artist)}" onclick="event.stopPropagation(); { const _t = getTrackFromList('${listKey}', ${i}); if (_t) launchWaveByArtist(_t.artist, _t.artist_id || ''); }">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                </button>
-                <button class="tr-act-btn tr-dl-btn ${downloaded ? 'downloaded' : ''} ${downloading ? 'downloading' : ''}" title="${downloaded ? 'Удалить из офлайн-папки' : 'Скачать в офлайн-папку'}" onclick="event.stopPropagation(); toggleTrackOffline(getTrackFromList('${listKey}', ${i}))">
-                    ${downloaded ? offlineIconCheckSvg(15) : offlineIconDownSvg(15)}
-                </button>
-                <button class="tr-act-btn tr-dislike-btn ${state.dislikedSet.has(t.id) ? 'disliked' : ''}" title="Дизлайк" onclick="event.stopPropagation(); toggleDislikeTrack(getTrackFromList('${listKey}', ${i}), this)">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="${state.dislikedSet.has(t.id) ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
-                </button>
                 <button class="tr-act-btn tr-like-btn ${liked ? 'liked' : ''}" title="Лайк" onclick="event.stopPropagation(); toggleLikeTrack(getTrackFromList('${listKey}', ${i}), this)">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="${liked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
                 </button>
-                ${opts.playlistId ? `
-                    <button class="tr-act-btn" title="Удалить" onclick="event.stopPropagation(); removeTrackFromPlaylist(${opts.playlistId}, '${esc(t.id)}')">✕</button>
-                ` : `
-                    <button class="tr-act-btn" title="В плейлист" onclick="event.stopPropagation(); openAddToPlaylistModal(getTrackFromList('${listKey}', ${i}))">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    </button>
-                `}
+                <button class="tr-act-btn tr-more-btn" title="Ещё: очередь, скачать, плейлист, статистика" onclick="event.stopPropagation(); openTrackMenu(event, '${listKey}', ${i}, ${plArg})">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+                </button>
                 <div class="tr-dur tabular">${fmtTime(t.duration)}</div>
             </div>
         `;
@@ -4084,6 +4093,10 @@ initFallbackBanner();
 // isAndroidApp initialized at top of file
 
 window.riftHandleBack = function () {
+    if (document.getElementById('track-menu-sheet')?.classList.contains('open')) {
+        closeTrackMenu();
+        return true;
+    }
     const openModals = ['modal-custom-cover', 'modal-import-url', 'modal-wifi-sync', 'modal-wave-tuner', 'modal-settings', 'modal-eq', 'modal-add-pl', 'modal-create-pl'];
     for (const id of openModals) {
         if (document.getElementById(id)?.classList.contains('open')) {
@@ -5106,3 +5119,295 @@ function refreshAfterCoverChange(etype, eid) {
     else if (state.view === 'artist' && state.activeArtistId) openArtistView(state.activeArtistId, state.activeArtistName);
     if (state.drawerMode === 'queue') renderQueueDrawer();
 }
+
+
+// ==============================================================================
+// v8.2.17 — TRACK STATS (PLAYS & LIKES) + COMPACT 3-DOTS MENU (PC POPOVER / MOBILE SHEET)
+// ==============================================================================
+
+let _trackMenuCtx = null;
+
+async function fetchTrackStats(track) {
+    if (!track || !track.id) return null;
+    const tid = String(track.id);
+    if (state.trackStatsCache[tid]) return state.trackStatsCache[tid];
+    try {
+        const params = new URLSearchParams();
+        if (track.webpage_url) params.set('url', track.webpage_url);
+        const qs = params.toString() ? `?${params.toString()}` : '';
+        const res = await fetch(`/api/track/stats/${encodeURIComponent(tid)}${qs}`);
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && data.ok) {
+            // Если в самом треке уже были plays/likes — берём максимум
+            data.plays = Math.max(Number(data.plays || 0), Number(track.plays || 0));
+            data.likes = Math.max(Number(data.likes || 0), Number(track.likes || 0));
+            state.trackStatsCache[tid] = data;
+            // Ограничиваем размер кэша
+            const keys = Object.keys(state.trackStatsCache);
+            if (keys.length > 160) delete state.trackStatsCache[keys[0]];
+            return data;
+        }
+    } catch (e) {}
+    return null;
+}
+
+function renderStageStatsRow(stats) {
+    const row = document.getElementById('stage-stats-row');
+    if (!row) return;
+    if (!stats) {
+        row.innerHTML = '';
+        return;
+    }
+    const pills = [];
+    if (stats.plays > 0) {
+        pills.push(`<span class="stage-stat-pill tabular" title="Прослушиваний: ${stats.plays.toLocaleString('ru-RU')}">▶ ${formatCompactCount(stats.plays)}</span>`);
+    }
+    if (stats.likes > 0) {
+        pills.push(`<span class="stage-stat-pill likes tabular" title="Лайков: ${stats.likes.toLocaleString('ru-RU')}">♥ ${formatCompactCount(stats.likes)}</span>`);
+    }
+    if (stats.reposts > 0) {
+        pills.push(`<span class="stage-stat-pill tabular" title="Репостов: ${stats.reposts.toLocaleString('ru-RU')}">↻ ${formatCompactCount(stats.reposts)}</span>`);
+    }
+    if (stats.year) {
+        pills.push(`<span class="stage-stat-pill tabular">${esc(stats.year)}</span>`);
+    }
+    row.innerHTML = pills.join('');
+}
+
+async function loadCurrentTrackStats(track) {
+    renderStageStatsRow(null);
+    if (!track || !track.id || track.source === 'radio') return;
+    // Показываем известные plays/likes мгновенно
+    if (track.plays || track.likes) {
+        renderStageStatsRow({ plays: Number(track.plays || 0), likes: Number(track.likes || 0) });
+    }
+    // На ПК и на открытом Stage догружаем полную статистику в фоне
+    const isDesktopViewport = window.innerWidth > 840 && !isAndroidApp;
+    if (!isDesktopViewport && !state.stageOpen) return;
+    const stats = await fetchTrackStats(track);
+    if (!stats || getCurrentTrack()?.id !== track.id) return;
+    renderStageStatsRow(stats);
+    // На ПК аккуратно дописываем статистику в строку статуса плеера
+    if (isDesktopViewport && (stats.plays > 0 || stats.likes > 0)) {
+        const stEl = document.getElementById('np-status');
+        if (stEl && !stEl.textContent.includes('▶') && !stEl.textContent.includes('Загрузка') && !stEl.textContent.includes('Буферизация')) {
+            const p = [];
+            if (stats.plays > 0) p.push(`▶ ${formatCompactCount(stats.plays)}`);
+            if (stats.likes > 0) p.push(`♥ ${formatCompactCount(stats.likes)}`);
+            if (p.length) stEl.textContent = `${stEl.textContent} · ${p.join(' · ')}`;
+        }
+    }
+}
+
+function playNextInQueue(track) {
+    if (!track || !track.id) return;
+    if (!state.queue.length || state.currentIndex < 0) {
+        playQueue([track], 0);
+        return;
+    }
+    const copy = { ...track };
+    state.queue.splice(state.currentIndex + 1, 0, copy);
+    if (state.shuffle) rebuildShuffleBag();
+    if (state.drawerMode === 'queue') renderQueueDrawer();
+    prefetchNextTrack();
+    toast(`Следующим: ${track.title}`);
+}
+
+function addTrackToQueueEnd(track) {
+    if (!track || !track.id) return;
+    if (!state.queue.length || state.currentIndex < 0) {
+        playQueue([track], 0);
+        return;
+    }
+    state.queue.push({ ...track });
+    if (state.shuffle) rebuildShuffleBag();
+    if (state.drawerMode === 'queue') renderQueueDrawer();
+    toast(`В очереди: ${track.title}`);
+}
+
+function buildTrackMenuStatsHtml(track, stats, loading = false) {
+    const bm = badgeMeta(track.source);
+    if (loading) {
+        return `<span class="src-badge ${bm.cls}">${bm.text}</span><span style="font-size:11.5px;color:var(--text-muted);">Загружаю статистику...</span>`;
+    }
+    const plays = Number((stats && stats.plays) || track.plays || 0);
+    const likes = Number((stats && stats.likes) || track.likes || 0);
+    const reposts = Number((stats && stats.reposts) || 0);
+    const chips = [`<span class="src-badge ${bm.cls}">${bm.text}</span>`];
+    if (plays > 0) {
+        chips.push(`<span class="tm-stat-chip tabular" title="${plays.toLocaleString('ru-RU')} прослушиваний">▶ ${formatCompactCount(plays)}</span>`);
+    }
+    if (likes > 0) {
+        chips.push(`<span class="tm-stat-chip likes tabular" title="${likes.toLocaleString('ru-RU')} лайков">♥ ${formatCompactCount(likes)}</span>`);
+    }
+    if (reposts > 0) {
+        chips.push(`<span class="tm-stat-chip tabular" title="${reposts.toLocaleString('ru-RU')} репостов">↻ ${formatCompactCount(reposts)}</span>`);
+    }
+    if (stats && stats.year) {
+        chips.push(`<span class="tm-stat-chip tabular">${esc(stats.year)}</span>`);
+    }
+    if (stats && stats.genre) {
+        chips.push(`<span class="tm-stat-chip">${esc(stats.genre)}</span>`);
+    }
+    if (stats && stats.bitrate) {
+        chips.push(`<span class="tm-stat-chip">${esc(stats.bitrate)}</span>`);
+    }
+    let noteHtml = '';
+    if (stats && stats.note) {
+        noteHtml = `<div class="tm-stat-note">${esc(stats.note)}</div>`;
+    } else if (!plays && !likes && track.source !== 'local') {
+        noteHtml = `<div class="tm-stat-note">Статистика недоступна для этого трека</div>`;
+    }
+    return chips.join('') + noteHtml;
+}
+
+function runTrackMenuAction(action) {
+    const ctx = _trackMenuCtx;
+    closeTrackMenu();
+    if (!ctx || !ctx.track) return;
+    const t = ctx.track;
+    if (action === 'play_next') playNextInQueue(t);
+    else if (action === 'add_queue') addTrackToQueueEnd(t);
+    else if (action === 'add_pl') openAddToPlaylistModal(t);
+    else if (action === 'offline') toggleTrackOffline(t);
+    else if (action === 'wave_track') launchWaveByTrack(t);
+    else if (action === 'go_artist') openArtistFromTrack(t.artist_id || '', t.artist);
+    else if (action === 'go_album' && t.album_id) openAlbumView(t.album_id);
+    else if (action === 'dislike') toggleDislikeTrack(t);
+    else if (action === 'cover') openCustomCoverModal('track', t.id, t.title, t.cover || '', false);
+    else if (action === 'remove_pl' && ctx.playlistId) removeTrackFromPlaylist(ctx.playlistId, t.id);
+}
+
+function closeTrackMenu() {
+    _trackMenuCtx = null;
+    document.getElementById('track-menu-backdrop')?.classList.remove('open');
+    const sheet = document.getElementById('track-menu-sheet');
+    if (sheet) {
+        sheet.classList.remove('open');
+        sheet.setAttribute('aria-hidden', 'true');
+    }
+}
+
+function openCurrentTrackMenu(ev) {
+    const t = getCurrentTrack();
+    if (!t) return toast('Сначала включи любой трек', true);
+    openTrackMenuForTrack(ev, t, null);
+}
+
+function openTrackMenu(ev, listKey, idx, playlistId = null) {
+    const t = getTrackFromList(listKey, idx);
+    if (!t) return;
+    openTrackMenuForTrack(ev, t, playlistId);
+}
+
+function openTrackMenuForTrack(ev, track, playlistId = null) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    const sheet = document.getElementById('track-menu-sheet');
+    const backdrop = document.getElementById('track-menu-backdrop');
+    if (!sheet || !backdrop || !track) return;
+
+    _trackMenuCtx = { track: { ...track }, playlistId: playlistId || null };
+    const downloaded = isTrackOffline(track.id);
+    const disliked = state.dislikedSet.has(track.id);
+    const cachedStats = state.trackStatsCache[track.id] || null;
+    const cov = coverImgSrc(track.cover, track.id);
+
+    sheet.innerHTML = `
+        <div class="tm-head">
+            <img class="tm-cover" src="${esc(cov)}" onerror="riftImgErr(this)" alt="">
+            <div class="tm-meta">
+                <div class="tm-title">${esc(track.title)}</div>
+                <div class="tm-artist">${esc(track.artist)}</div>
+            </div>
+        </div>
+        <div class="tm-stats-box" id="tm-stats-box">
+            ${buildTrackMenuStatsHtml(track, cachedStats, !cachedStats && track.source !== 'local')}
+        </div>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('play_next')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+            <span>Играть следующим</span>
+        </button>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('add_queue')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <span>Добавить в очередь</span>
+        </button>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('add_pl')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Добавить в плейлист</span>
+        </button>
+        <button type="button" class="tm-item ${downloaded ? 'active-opt' : ''}" onclick="runTrackMenuAction('offline')">
+            ${downloaded ? offlineIconCheckSvg(16) : offlineIconDownSvg(16)}
+            <span>${downloaded ? 'Удалить из офлайн-папки' : 'Скачать офлайн'}</span>
+        </button>
+        <div class="tm-sep"></div>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('wave_track')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
+            <span>Волна по этому треку</span>
+        </button>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('go_artist')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span>К исполнителю</span>
+        </button>
+        ${track.album_id ? `
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('go_album')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Перейти к альбому</span>
+        </button>` : ''}
+        <div class="tm-sep"></div>
+        <button type="button" class="tm-item ${disliked ? 'danger' : ''}" onclick="runTrackMenuAction('dislike')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="${disliked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+            <span>${disliked ? 'Убрать дизлайк' : 'Дизлайк'}</span>
+        </button>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('cover')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span>Сменить обложку</span>
+        </button>
+        ${playlistId ? `
+        <button type="button" class="tm-item danger" onclick="runTrackMenuAction('remove_pl')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+            <span>Удалить из плейлиста</span>
+        </button>` : ''}
+    `;
+
+    // Позиционируем всплывающее меню на ПК рядом с кнопкой / курсором (без выхода за края экрана)
+    if (window.innerWidth > 840) {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const menuW = 264;
+        const estH = Math.min(430, sheet.scrollHeight || 390);
+        let x = (ev && ev.clientX) ? ev.clientX : vw / 2;
+        let y = (ev && ev.clientY) ? ev.clientY : vh / 2;
+        if (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect && ev.type !== 'contextmenu') {
+            const rc = ev.currentTarget.getBoundingClientRect();
+            x = rc.right - menuW;
+            y = rc.bottom + 6;
+        }
+        if (x + menuW > vw - 10) x = vw - menuW - 10;
+        if (x < 10) x = 10;
+        if (y + estH > vh - 12) y = Math.max(10, vh - estH - 12);
+        sheet.style.left = `${Math.round(x)}px`;
+        sheet.style.top = `${Math.round(y)}px`;
+    } else {
+        sheet.style.left = '';
+        sheet.style.top = '';
+    }
+
+    backdrop.classList.add('open');
+    sheet.classList.add('open');
+    sheet.setAttribute('aria-hidden', 'false');
+
+    // Догружаем актуальную статистику трека (прослушивания + лайки) прямо в открытую менюшку
+    if (!cachedStats && track.source !== 'local') {
+        const openedTid = track.id;
+        fetchTrackStats(track).then((stats) => {
+            if (!_trackMenuCtx || _trackMenuCtx.track.id !== openedTid) return;
+            const stBox = document.getElementById('tm-stats-box');
+            if (stBox) stBox.innerHTML = buildTrackMenuStatsHtml(track, stats, false);
+        });
+    }
+}
+
+window.addEventListener('resize', () => {
+    if (document.getElementById('track-menu-sheet')?.classList.contains('open')) closeTrackMenu();
+});

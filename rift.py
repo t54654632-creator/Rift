@@ -1274,7 +1274,7 @@ def build_smart_recommendations(
                 try:
                     wp = ytm.get_watch_playlist(videoId=vid, limit=24, radio=True) or {}
                     for it in wp.get("tracks") or []:
-                        t = normalize_ytm_track(it)
+                        t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                         if t:
                             out.append(t)
                 except Exception as _exc:
@@ -1296,7 +1296,7 @@ def build_smart_recommendations(
         q_extra = f"{anchor_artist} {mq}".strip() or "new music hits mix"
         try:
             for it in get_ytm().search(q_extra, filter="songs", limit=18) or []:
-                t = normalize_ytm_track(it)
+                t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                 if t:
                     _add_candidate(t)
         except Exception as _exc:
@@ -1531,7 +1531,7 @@ def api_wave_by_track():
             seen.add(track_id)
         raw_t = []
         for it in wp.get("tracks") or []:
-            t = normalize_ytm_track(it)
+            t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
             if t and t["id"] not in seen:
                 seen.add(t["id"])
                 raw_t.append(t)
@@ -1616,13 +1616,13 @@ def api_wave_by_artist():
         if vid:
             wp = ytm.get_watch_playlist(videoId=str(vid), limit=max(limit * 3, 28), radio=True) or {}
             for it in wp.get("tracks") or []:
-                t = normalize_ytm_track(it)
+                t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                 if t and t["id"] not in seen:
                     seen.add(t["id"])
                     collected.append(t)
         if len(collected) < limit:
             for it in ytm.search(f"{primary} similar artists mix", filter="songs", limit=18) or []:
-                t = normalize_ytm_track(it)
+                t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                 if t and t["id"] not in seen:
                     seen.add(t["id"])
                     collected.append(t)
@@ -2029,7 +2029,7 @@ def api_home():
                 section = charts.get(key)
                 items = section.get("items", []) if isinstance(section, dict) else []
                 for it in items:
-                    t = normalize_ytm_track(it)
+                    t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                     if t:
                         trending_tracks.append(t)
                 if len(trending_tracks) >= 18:
@@ -2049,7 +2049,7 @@ def api_home():
             try:
                 raw = ytm.search(fallback_q, filter="songs", limit=15) or []
                 for it in raw:
-                    t = normalize_ytm_track(it)
+                    t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                     if t:
                         trending_tracks.append(t)
                 if len(trending_tracks) >= 16:
@@ -2157,6 +2157,8 @@ def _sc_normalize_v2_track(item: dict) -> dict | None:
         "webpage_url": str(item.get("permalink_url") or ""),
         "artist_id": f"sc_{uid}" if uid else "",
         "album_id": "",
+        "plays": int(item.get("playback_count") or 0),
+        "likes": int(item.get("likes_count") or item.get("favoritings_count") or 0),
     }
 
 
@@ -2293,6 +2295,8 @@ def _sc_ytdlp_search_tracks(query: str, limit: int) -> list[dict]:
                 "webpage_url": wurl,
                 "artist_id": f"sc_{uid}" if uid.isdigit() else "",
                 "album_id": "",
+                "plays": int(it.get("view_count") or 0),
+                "likes": int(it.get("like_count") or 0),
             })
         return tracks[:limit]
     except Exception as exc:
@@ -2305,7 +2309,7 @@ def _sc_search_tracks_resilient(query: str, limit: int = 20) -> list[dict]:
     try:
         res = search_sc_tracks(query, limit) or []
         if res:
-            return res[:limit]
+            return _enrich_sc_tracks_stats(res[:limit])
     except Exception as exc:
         log.debug("providers.soundcloud search_sc_tracks failed: %s", exc)
 
@@ -2481,6 +2485,8 @@ def _sc_extract_tracks_from_ytdlp_url(url: str, limit: int = 30) -> list[dict]:
                 "webpage_url": wurl,
                 "artist_id": f"sc_{uid}" if uid.isdigit() else "",
                 "album_id": "",
+                "plays": int(it.get("view_count") or 0),
+                "likes": int(it.get("like_count") or 0),
             })
         return tracks[:limit]
     except Exception as exc:
@@ -2942,6 +2948,256 @@ def _dedupe_and_rank_artists(
     return result
 
 
+
+def _parse_compact_count(val) -> int:
+    """Парсит числа и компактные строки счётчиков ('1.4M', '250K', '12 тыс.', '1,234,567')."""
+    if val is None or isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)):
+        return max(0, int(val))
+    s = str(val).strip().lower().replace("\xa0", " ").replace(" ", "")
+    if not s:
+        return 0
+    # Простая строка с запятыми-разделителями тысяч ("1,234,567")
+    if re.fullmatch(r"\d{1,3}(,\d{3})+", s):
+        return int(s.replace(",", ""))
+    s = s.replace(",", ".")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(млрд|млн|тыс|b|m|k)?", s)
+    if not m:
+        return 0
+    num = float(m.group(1))
+    unit = (m.group(2) or "").strip()
+    if unit in ("b", "млрд"):
+        num *= 1_000_000_000
+    elif unit in ("m", "млн"):
+        num *= 1_000_000
+    elif unit in ("k", "тыс"):
+        num *= 1_000
+    return max(0, int(round(num)))
+
+
+def _enrich_sc_tracks_stats(tracks: list[dict]) -> list[dict]:
+    """Одним батч-запросом api-v2/tracks?ids=... дописывает plays/likes всем SC-трекам выдачи."""
+    if not tracks:
+        return tracks
+    need_ids = []
+    for t in tracks:
+        if not isinstance(t, dict):
+            continue
+        tid = str(t.get("id") or "")
+        if tid.startswith("sc_") and not t.get("plays") and not t.get("likes"):
+            raw = tid[3:]
+            if raw.isdigit():
+                need_ids.append(raw)
+    if not need_ids:
+        return tracks
+    cid = _sc_get_fresh_client_id(force=False)
+    if not cid:
+        return tracks
+    try:
+        r = HTTP_SESSION.get(
+            "https://api-v2.soundcloud.com/tracks",
+            params={"ids": ",".join(need_ids[:30]), "client_id": cid},
+            headers=_SC_UA_HEADERS,
+            timeout=(3, 5),
+        )
+        if r.status_code == 200:
+            arr = r.json()
+            if isinstance(arr, list):
+                stat_map = {}
+                for it in arr:
+                    if isinstance(it, dict) and it.get("id"):
+                        stat_map[f"sc_{it['id']}"] = (
+                            int(it.get("playback_count") or 0),
+                            int(it.get("likes_count") or it.get("favoritings_count") or 0),
+                        )
+                for t in tracks:
+                    hit = stat_map.get(str(t.get("id") or ""))
+                    if hit:
+                        t["plays"], t["likes"] = hit
+    except Exception as exc:
+        log.debug("SC batch stats enrich skipped: %s", exc)
+    return tracks
+
+
+def _attach_ytm_inline_views(track: dict | None, raw_item: dict) -> dict | None:
+    if not track or not isinstance(raw_item, dict):
+        return track
+    v = raw_item.get("views")
+    if v:
+        plays = _parse_compact_count(v)
+        if plays > 0:
+            track["plays"] = plays
+    return track
+
+
+def _fetch_yt_watch_likes_and_views(video_id: str) -> tuple[int, int]:
+    """Быстро вытаскивает точное число просмотров и лайков YouTube со страницы watch (с кэшем)."""
+    plays = 0
+    likes = 0
+    try:
+        r = HTTP_SESSION.get(
+            f"https://www.youtube.com/watch?v={urllib.parse.quote(video_id)}",
+            headers={
+                "User-Agent": _SC_UA_HEADERS["User-Agent"],
+                "Accept-Language": "en-US,en;q=0.9",
+                "Cookie": "SOCS=CAI",
+            },
+            timeout=(3, 5),
+        )
+        if r.status_code != 200 or not r.text:
+            return 0, 0
+        txt = r.text
+        mv = re.search(r'"viewCount"\s*:\s*"(\d+)"', txt)
+        if mv:
+            plays = int(mv.group(1))
+        for pat in (
+            r'"likeCount"\s*:\s*(\d+)',
+            r'"likeCount"\s*:\s*"(\d+)"',
+            r'"factoid"\s*:\s*\{\s*"factoidRenderer"\s*:\s*\{\s*"value"\s*:\s*\{\s*"simpleText"\s*:\s*"([^"]+)"\s*\}\s*,\s*"label"\s*:\s*\{\s*"simpleText"\s*:\s*"Likes?"',
+            r'like this video along with ([\d,\s]+) other',
+            r'"accessibilityText"\s*:\s*"([\d,\s]+)\s+likes?"',
+        ):
+            ml = re.search(pat, txt, re.I)
+            if ml:
+                cand = _parse_compact_count(ml.group(1))
+                if cand > 0:
+                    likes = cand
+                    break
+    except Exception as exc:
+        log.debug("YT watch likes scrape skipped (%s): %s", video_id, exc)
+    return plays, likes
+
+
+@app.route("/api/track/stats/<track_id>")
+def api_track_stats(track_id: str):
+    """Возвращает реальную статистику трека (прослушивания, лайки, репосты, год, жанр) с кэшем 15 мин."""
+    tid = str(track_id or "").strip()
+    source_url = request.args.get("url", "").strip()
+    if not tid:
+        return jsonify({"ok": False, "error": "Нет ID трека"}), 400
+
+    cache_key = f"track_stats_v1:{tid}"
+    cached = cache_get(_data_cache, cache_key)
+    if cached is not None:
+        return jsonify(cached)
+
+    payload = {
+        "ok": True,
+        "track_id": tid,
+        "source": "ym" if tid.startswith("ym_") else ("sc" if tid.startswith("sc_") else ("local" if tid.startswith("local_") else "ytm")),
+        "plays": 0,
+        "likes": 0,
+        "reposts": 0,
+        "comments": 0,
+        "year": "",
+        "genre": "",
+        "bitrate": "",
+        "note": "",
+    }
+
+    try:
+        if tid.startswith("sc_"):
+            raw_id = tid[3:]
+            cid = _sc_get_fresh_client_id(force=False)
+            for attempt in range(2):
+                if attempt == 1:
+                    cid = _sc_get_fresh_client_id(force=True)
+                if not cid or not raw_id.isdigit():
+                    break
+                r = HTTP_SESSION.get(
+                    f"https://api-v2.soundcloud.com/tracks/{raw_id}",
+                    params={"client_id": cid},
+                    headers=_SC_UA_HEADERS,
+                    timeout=(4, 6),
+                )
+                if r.status_code in (401, 403):
+                    continue
+                if r.status_code == 200:
+                    obj = r.json() or {}
+                    if isinstance(obj, dict):
+                        payload["plays"] = int(obj.get("playback_count") or 0)
+                        payload["likes"] = int(obj.get("likes_count") or obj.get("favoritings_count") or 0)
+                        payload["reposts"] = int(obj.get("reposts_count") or 0)
+                        payload["comments"] = int(obj.get("comment_count") or 0)
+                        payload["genre"] = str(obj.get("genre") or "").strip()
+                        cr = str(obj.get("display_date") or obj.get("created_at") or "").strip()
+                        if len(cr) >= 4 and cr[:4].isdigit():
+                            payload["year"] = cr[:4]
+                    break
+
+            if not payload["plays"] and not payload["likes"] and source_url:
+                try:
+                    import yt_dlp
+                    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "socket_timeout": 8}) as ydl:
+                        info = ydl.extract_info(source_url, download=False) or {}
+                    payload["plays"] = int(info.get("view_count") or 0)
+                    payload["likes"] = int(info.get("like_count") or 0)
+                    payload["reposts"] = int(info.get("repost_count") or 0)
+                    payload["comments"] = int(info.get("comment_count") or 0)
+                except Exception:
+                    pass
+
+        elif tid.startswith("ym_"):
+            payload["bitrate"] = "320 кбит/с"
+            raw_id = tid[3:].split(":")[0].strip()
+            ym_c = get_ym_client()
+            if ym_c is not None and raw_id:
+                try:
+                    objs = ym_c.tracks([raw_id]) or []
+                    if objs:
+                        tr = objs[0]
+                        t_likes = getattr(tr, "likes_count", None)
+                        if t_likes:
+                            payload["likes"] = int(t_likes)
+                        albs = getattr(tr, "albums", None) or []
+                        if albs:
+                            alb = albs[0]
+                            if not payload["likes"] and getattr(alb, "likes_count", None):
+                                payload["likes"] = int(alb.likes_count)
+                                payload["note"] = "Лайки релиза в ЯМ · счётчик прослушиваний ЯМ скрыт"
+                            yr = getattr(alb, "year", None)
+                            if yr:
+                                payload["year"] = str(yr)
+                            gn = getattr(alb, "genre", None)
+                            if gn:
+                                payload["genre"] = str(gn)
+                        if not payload["note"]:
+                            payload["note"] = "Счётчик прослушиваний ЯМ скрыт API"
+                except Exception as exc:
+                    log.debug("YM track stats error (%s): %s", tid, exc)
+            else:
+                payload["note"] = "Счётчик прослушиваний ЯМ скрыт API"
+
+        elif tid.startswith("local_"):
+            payload["note"] = "Локальный файл из офлайн-папки"
+
+        else:
+            # YouTube / YouTube Music
+            yt_plays = 0
+            yt_likes = 0
+            try:
+                song = get_ytm().get_song(tid) or {}
+                vd = song.get("videoDetails") or {}
+                if vd.get("viewCount"):
+                    yt_plays = _parse_compact_count(vd.get("viewCount"))
+                mf = (song.get("microformat") or {}).get("microformatDataRenderer") or {}
+                pdate = str(mf.get("publishDate") or mf.get("uploadDate") or "").strip()
+                if len(pdate) >= 4 and pdate[:4].isdigit():
+                    payload["year"] = pdate[:4]
+            except Exception as exc:
+                log.debug("YTM get_song stats error (%s): %s", tid, exc)
+
+            w_plays, w_likes = _fetch_yt_watch_likes_and_views(tid)
+            payload["plays"] = max(yt_plays, w_plays)
+            payload["likes"] = max(yt_likes, w_likes)
+    except Exception as exc:
+        log.debug("api_track_stats(%s) error: %s", tid, exc)
+
+    cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL * 2)
+    return jsonify(payload)
+
+
 @app.route("/api/search")
 def api_search():
     q = request.args.get("q", "").strip()
@@ -2965,7 +3221,7 @@ def api_search():
         return jsonify(res_link)
 
     ym_active = get_ym_client() is not None
-    cache_key = f"search_v86:{tab}:{int(ym_active)}:{q.lower()}"
+    cache_key = f"search_v87:{tab}:{int(ym_active)}:{q.lower()}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -3087,7 +3343,7 @@ def api_search():
             seen = set()
             raw_ytm: list[dict] = []
             for it in f_songs.result(timeout=12) + f_vids.result(timeout=12):
-                t = normalize_ytm_track(it)
+                t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                 if t and t["id"] not in seen:
                     seen.add(t["id"])
                     raw_ytm.append(t)
@@ -3167,7 +3423,7 @@ def api_search():
             try:
                 raw_all_ytm: list[dict] = []
                 for it in futs["ytm_songs"].result(timeout=10):
-                    t = normalize_ytm_track(it)
+                    t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                     if t and t["id"] not in seen:
                         seen.add(t["id"])
                         raw_all_ytm.append(t)
@@ -3265,7 +3521,7 @@ def api_artist_resolve():
 def api_artist(artist_id: str):
     prefer_ym = request.args.get("prefer_ym") == "1"
     name_hint = request.args.get("name", "").strip()
-    cache_key = f"artist_v86:{artist_id}:{int(prefer_ym)}"
+    cache_key = f"artist_v87:{artist_id}:{int(prefer_ym)}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -3310,7 +3566,7 @@ def api_artist(artist_id: str):
         tracks = []
         songs_block = data.get("songs") or {}
         for it in songs_block.get("results") or []:
-            t = normalize_ytm_track(it, fallback_cover=cover)
+            t = _attach_ytm_inline_views(normalize_ytm_track(it, fallback_cover=cover), it)
             if t:
                 tracks.append(t)
 
@@ -3368,7 +3624,7 @@ def api_album(album_id: str):
 
         tracks = []
         for it in data.get("tracks") or []:
-            t = normalize_ytm_track(it, fallback_cover=cover, fallback_album=title)
+            t = _attach_ytm_inline_views(normalize_ytm_track(it, fallback_cover=cover, fallback_album=title), it)
             if t:
                 if not t["artist"] or t["artist"] == "Неизвестный исполнитель":
                     t["artist"] = artist_name
@@ -3460,7 +3716,7 @@ def api_wave():
         scored = []
         seen = set(excluded)
         for idx_r, it in enumerate(raw_tracks):
-            t = normalize_ytm_track(it)
+            t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
             if not t or t["id"] in seen:
                 continue
             seen.add(t["id"])
@@ -3474,7 +3730,7 @@ def api_wave():
             try:
                 more = ytm.search(fallback_q, filter="songs", limit=20) or []
                 for it in more:
-                    t = normalize_ytm_track(it)
+                    t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                     if t and t["id"] not in seen:
                         seen.add(t["id"])
                         scored.append((t, 5.0 + random.uniform(0, 2.0)))
@@ -5092,7 +5348,7 @@ def _import_playlist_from_ytm_url(url: str) -> tuple[str, list[dict]]:
             pl = get_ytm().get_playlist(list_id, limit=250) or {}
             title = str(pl.get("title") or "").strip()
             for it in pl.get("tracks") or []:
-                t = normalize_ytm_track(it)
+                t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
                 if t and t["id"] not in seen:
                     seen.add(t["id"])
                     tracks.append(t)
