@@ -83,6 +83,8 @@ const state = {
     lrcIsEstimated: false,
     lrcLoadedDuration: 0,
     lrcBaseLines: [],
+    lrcStageNodes: [],
+    lrcDrawerNodes: [],
     lrcTapSyncMode: false,
     lrcSyncAnchors: [],
     engagedSentForIndex: -1,
@@ -608,8 +610,9 @@ async function playIndex(idx, isRetry = false) {
         triggerWarp();
         buildWaveformPair(`${track.id}-${track.title}`);
         paintWaveform(0);
-        sendTasteSignal(track, 'play');
         state.tasteMixDirty = true;
+        const _sigTid = track.id;
+        setTimeout(() => { if (getCurrentTrack()?.id === _sigTid) sendTasteSignal(track, 'play'); }, 450);
     }
 
     if (!isRetry && track.source !== 'radio') {
@@ -660,26 +663,33 @@ async function playIndex(idx, isRetry = false) {
             ? 'Повторное подключение...'
             : (track.source === 'free' ? 'Без VPN · Загрузка MP3...' : (track.source === 'ym' ? 'Яндекс Музыка · Загрузка 320 кбит/с...' : (track.source === 'sc' ? 'SoundCloud · Загрузка потока...' : 'Подключаем поток...'))));
 
-    updateTimeLabels(0, track.duration || 0);
-    updateLikeIcons();
-    updateCurrentOfflineIcon();
-    extractDominantColor(track.cover);
-    highlightActiveTrackRows();
-    loadCurrentTrackStats(track);
-
+    // 1. ПРИОРИТЕТ №1 — запускаем аудиопоток МГНОВЕННО до всех фоновых запросов!
     ensureEqAudioGraph();
     audio.loop = (state.repeatMode === 'one');
     audio.src = buildStreamUrl(track, isRetry);
     audio.load();
     audio.play().catch(() => {});
 
+    updateTimeLabels(0, track.duration || 0);
+    updateLikeIcons();
+    updateCurrentOfflineIcon();
+    highlightActiveTrackRows();
     updateMediaSession(track);
-    recordHistory(track);
-    prefetchNextTrack();
-
     pushPlayerStateToIsland(true);
+
     if (state.drawerMode === 'queue') renderQueueDrawer();
-    if (state.drawerMode === 'lyrics' || state.stageOpen) loadLyricsDrawer(track);
+    if (state.drawerMode === 'lyrics' || state.stageOpen) scheduleLyricsLoad(track);
+
+    // 2. Второстепенные задачи (история, доминантный цвет, статистика, префетч) разносим,
+    //    чтобы не забивать HTTP-соединения и 4-поточный ЦП в первую секунду старта трека!
+    const _startedTid = track.id;
+    setTimeout(() => {
+        if (getCurrentTrack()?.id !== _startedTid) return;
+        recordHistory(track);
+        extractDominantColor(track.cover);
+    }, 320);
+    loadCurrentTrackStats(track);
+    prefetchNextTrack(1400);
 
     // Держим постоянный запас минимум из 5 треков впереди — работает одинаково при пропусках,
     // полном прослушивании и коротких выдачах по 1-3 трека!
@@ -708,28 +718,71 @@ function countRemainingAhead() {
 }
 
 let _prefetchTimer = null;
+const _warmedMetaIds = new Set();
 
-function hoverPrefetchTrack(_track) {
-    // Отключено для экономии ЦП (не гоняем yt-dlp при случайном движении мышки)
+function warmTrackMetaOnPress(listKey, idx) {
+    const t = getTrackFromList(listKey, idx);
+    if (!t || !t.id || t.source === 'radio' || t.source === 'local' || isTrackOffline(t.id)) return;
+    if (_warmedMetaIds.has(t.id)) return;
+    _warmedMetaIds.add(t.id);
+    if (_warmedMetaIds.size > 80) {
+        const first = _warmedMetaIds.values().next().value;
+        if (first) _warmedMetaIds.delete(first);
+    }
+    const params = new URLSearchParams({ meta_only: '1' });
+    if ((t.source === 'sc' || t.source === 'free') && t.webpage_url) params.set('url', t.webpage_url);
+    fetch(`/api/prefetch/${encodeURIComponent(t.id)}?${params.toString()}`, { method: 'POST' }).catch(() => {});
 }
 
-async function prefetchNextTrack() {
+function hoverPrefetchTrack(_track) {}
+
+function getUpcomingTracks(count = 2) {
+    const out = [];
+    const seen = new Set();
+    const cur = getCurrentTrack();
+    if (cur?.id) seen.add(cur.id);
+
+    if (state.shuffle && state.shuffleBag.length) {
+        for (let i = state.shuffleBag.length - 1; i >= 0 && out.length < count; i--) {
+            const t = state.queue[state.shuffleBag[i]];
+            if (t && t.id && !seen.has(t.id) && !state.dislikedSet.has(t.id)) {
+                seen.add(t.id);
+                out.push(t);
+            }
+        }
+    }
+    for (let i = state.currentIndex + 1; i < state.queue.length && out.length < count; i++) {
+        const t = state.queue[i];
+        if (t && t.id && !seen.has(t.id) && !state.dislikedSet.has(t.id)) {
+            seen.add(t.id);
+            out.push(t);
+        }
+    }
+    return out;
+}
+
+async function prefetchNextTrack(delayMs = 1200) {
     clearTimeout(_prefetchTimer);
     const curIdx = state.currentIndex;
     _prefetchTimer = setTimeout(() => {
         if (state.currentIndex !== curIdx) return;
-        const next = state.queue[curIdx + 1];
-        if (!next || next.source === 'radio' || next.source === 'local' || isTrackOffline(next.id)) return;
-        const params = new URLSearchParams();
-        if ((next.source === 'sc' || next.source === 'free') && next.webpage_url) {
-            params.set('url', next.webpage_url);
-        }
-        if (isPerfMode()) {
-            params.set('meta_only', '1');
-        }
-        const qs = params.toString() ? `?${params.toString()}` : '';
-        fetch(`/api/prefetch/${encodeURIComponent(next.id)}${qs}`, { method: 'POST' }).catch(() => {});
-    }, 4000);
+        const upcoming = getUpcomingTracks(2).filter(
+            t => t && t.id && t.source !== 'radio' && t.source !== 'local' && !isTrackOffline(t.id)
+        );
+        if (!upcoming.length) return;
+        const perf = isPerfMode();
+        const items = upcoming.map((t, i) => ({
+            id: t.id,
+            url: ((t.source === 'sc' || t.source === 'free') && t.webpage_url) ? t.webpage_url : '',
+            // 1-й следующий трек — качаем аудио-байты заранее (мгновенный старт!), 2-й — греем только URL!
+            meta_only: perf ? true : (i > 0),
+        }));
+        fetch('/api/prefetch/batch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tracks: items }),
+        }).catch(() => {});
+    }, Math.max(300, delayMs));
 }
 
 let _smoothProgTimer = null;
@@ -743,7 +796,7 @@ function stopSmoothProgressLoop() {
 
 function startSmoothProgressLoop() {
     if (_smoothProgTimer || isPerfMode()) return;
-    // 110ms (~9 FPS) вместо 60-144Hz RAF: идеально плавный прогресс и точный караоке-такт с ~0.5% ЦП!
+    // 160ms (~6 FPS) — плавный GPU-прогресс и точный караоке-такт с минимальной нагрузкой на 4-поточный ЦП!
     _smoothProgTimer = setInterval(() => {
         if (isPerfMode() || audio.paused || document.hidden) {
             stopSmoothProgressLoop();
@@ -760,12 +813,13 @@ function startSmoothProgressLoop() {
         if (state.stageOpen || state.drawerMode === 'lyrics') {
             syncKaraokeLyrics(cur);
         }
-    }, 110);
+    }, 160);
 }
 
 audio.addEventListener('playing', () => {
     setPlayingState(true);
     startSmoothProgressLoop();
+    prefetchNextTrack(600);
     const t = getCurrentTrack();
     if (!t) return;
     const st = document.getElementById('np-status');
@@ -2383,7 +2437,7 @@ function renderTrackListHtml(tracks, opts = {}) {
         const sizeLabel = (opts.offlineView && t.size_bytes) ? ` · ${fmtBytes(t.size_bytes)}` : '';
         const inlineStats = renderInlineTrackStatsHtml(t);
         return `
-            <div class="track-row ${active ? 'active' : ''} src-${bm.cls}" data-tid="${esc(t.id)}" onclick="playFromList('${listKey}', ${i})" oncontextmenu="event.preventDefault(); openTrackMenu(event, '${listKey}', ${i}, ${plArg})">
+            <div class="track-row ${active ? 'active' : ''} src-${bm.cls}" data-tid="${esc(t.id)}" onpointerdown="warmTrackMetaOnPress('${listKey}', ${i})" onclick="playFromList('${listKey}', ${i})" oncontextmenu="event.preventDefault(); openTrackMenu(event, '${listKey}', ${i}, ${plArg})">
                 <div class="tr-idx tabular">${i + 1}</div>
                 <div class="tr-cover-wrap">
                     <img class="tr-cover" src="${esc(coverImgSrc(t.cover, t.id))}" data-tid="${esc(t.id)}" onerror="riftImgErr(this)" loading="lazy" alt="">
@@ -3160,56 +3214,88 @@ function resetLyricOffset() {
 
 function scrollChildToCenter(container, el) {
     if (!container || !el) return;
-    const cRect = container.getBoundingClientRect();
-    const eRect = el.getBoundingClientRect();
-    if (!cRect.height) return;
-    const delta = (eRect.top + eRect.height / 2) - (cRect.top + cRect.height / 2);
-    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-    const targetTop = Math.max(0, Math.min(maxScroll, container.scrollTop + delta));
+    // Используем offsetTop вместо getBoundingClientRect() — 0 forced synchronous reflow!
+    const ch = container.clientHeight;
+    if (!ch) return;
+    const elMid = el.offsetTop + (el.offsetHeight * 0.5);
+    const maxScroll = Math.max(0, container.scrollHeight - ch);
+    const targetTop = Math.max(0, Math.min(maxScroll, Math.round(elMid - ch * 0.5)));
+    if (Math.abs(container.scrollTop - targetTop) < 4) return;
     container.scrollTo({ top: targetTop, behavior: isPerfMode() ? 'auto' : 'smooth' });
 }
 
+function _applyStageLineState(el, idx, active) {
+    if (!el) return;
+    el.classList.toggle('past', idx < active);
+    el.classList.toggle('active', idx === active);
+    el.classList.toggle('next-up', idx === active + 1);
+    el.classList.toggle('future', idx > active + 1);
+}
+
+function _applyDrawerLineState(el, idx, active) {
+    if (!el) return;
+    el.classList.toggle('past', idx < active);
+    el.classList.toggle('active', idx === active);
+}
+
 function syncKaraokeLyrics(curTime) {
-    if (!state.lrcLines.length) return;
+    const lines = state.lrcLines;
+    if (!lines.length) return;
     if (state.drawerMode !== 'lyrics' && !state.stageOpen) return;
 
     const effTime = curTime - 0.12 + (state.lrcOffset || 0);
-    let active = -1;
-    for (let i = 0; i < state.lrcLines.length; i++) {
-        if (effTime >= state.lrcLines[i].time) active = i;
-        else break;
+    // Бинарный поиск активной строки O(log N)
+    let lo = 0, hi = lines.length - 1, active = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (effTime >= lines[mid].time) {
+            active = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
     }
-    if (active === state.lrcActiveIdx) return;
+    const prev = state.lrcActiveIdx;
+    if (active === prev) return;
     state.lrcActiveIdx = active;
+    const incremental = prev >= 0 && Math.abs(active - prev) <= 3;
 
     if (state.drawerMode === 'lyrics') {
         const drawerBody = document.getElementById('drawer-body');
-        const nodes = document.querySelectorAll('#lrc-stage .lrc-line');
-        nodes.forEach((el, idx) => {
-            el.classList.remove('active', 'past');
-            if (idx < active) el.classList.add('past');
-            else if (idx === active) {
-                el.classList.add('active');
-                scrollChildToCenter(drawerBody, el);
+        const nodes = state.lrcDrawerNodes && state.lrcDrawerNodes.length
+            ? state.lrcDrawerNodes
+            : Array.from(document.querySelectorAll('#lrc-stage .lrc-line'));
+        if (nodes.length) {
+            if (incremental) {
+                const start = Math.max(0, Math.min(prev, active) - 1);
+                const end = Math.min(nodes.length - 1, Math.max(prev, active) + 1);
+                for (let idx = start; idx <= end; idx++) _applyDrawerLineState(nodes[idx], idx, active);
+            } else {
+                for (let idx = 0; idx < nodes.length; idx++) _applyDrawerLineState(nodes[idx], idx, active);
             }
-        });
+            if (active >= 0 && nodes[active]) {
+                requestAnimationFrame(() => scrollChildToCenter(drawerBody, nodes[active]));
+            }
+        }
     }
 
     if (state.stageOpen) {
         const stageCol = document.getElementById('stage-lyrics-col');
-        const snodes = document.querySelectorAll('#stage-lyrics-col .ym-lrc-line');
-        snodes.forEach((el, idx) => {
-            el.classList.remove('active', 'past', 'future', 'next-up');
-            if (idx < active) el.classList.add('past');
-            else if (idx === active) {
-                el.classList.add('active');
-                scrollChildToCenter(stageCol, el);
-            } else if (idx === active + 1) {
-                el.classList.add('next-up');
+        const snodes = state.lrcStageNodes && state.lrcStageNodes.length
+            ? state.lrcStageNodes
+            : Array.from(document.querySelectorAll('#stage-lyrics-col .ym-lrc-line'));
+        if (snodes.length) {
+            if (incremental) {
+                const start = Math.max(0, Math.min(prev, active) - 1);
+                const end = Math.min(snodes.length - 1, Math.max(prev, active) + 2);
+                for (let idx = start; idx <= end; idx++) _applyStageLineState(snodes[idx], idx, active);
             } else {
-                el.classList.add('future');
+                for (let idx = 0; idx < snodes.length; idx++) _applyStageLineState(snodes[idx], idx, active);
             }
-        });
+            if (active >= 0 && snodes[active]) {
+                requestAnimationFrame(() => scrollChildToCenter(stageCol, snodes[active]));
+            }
+        }
     }
 }
 
@@ -3328,6 +3414,7 @@ function renderStageLyricsView(track, data) {
         col.innerHTML = state.lrcLines.map((ln, idx) =>
             `<div class="ym-lrc-line future ${ln.section ? 'is-section' : ''}" data-idx="${idx}" onclick="handleLyricLineClick(${idx})">${esc(ln.text)}</div>`
         ).join('') + `<div class="lyrics-src" style="padding:18px 16px;">${esc(data.source || 'LRCLIB · Sync')}</div>`;
+        state.lrcStageNodes = Array.from(col.querySelectorAll('.ym-lrc-line'));
         state.lrcActiveIdx = -2;
         syncKaraokeLyrics(audio.currentTime || 0);
         return;
@@ -3348,10 +3435,35 @@ function promptManualLyricsSearch() {
     }
 }
 
+let _lyricsDebounceTimer = null;
+let _lyricsAbortCtrl = null;
+
+function scheduleLyricsLoad(track, delayMs = 260) {
+    clearTimeout(_lyricsDebounceTimer);
+    if (_lyricsAbortCtrl) {
+        try { _lyricsAbortCtrl.abort(); } catch (e) {}
+        _lyricsAbortCtrl = null;
+    }
+    const tid = track?.id || '';
+    _lyricsDebounceTimer = setTimeout(() => {
+        if (getCurrentTrack()?.id !== tid) return;
+        if (state.drawerMode === 'lyrics' || state.stageOpen) {
+            loadLyricsDrawer(track);
+        }
+    }, delayMs);
+}
+
 async function loadLyricsDrawer(track, customQuery = '') {
+    clearTimeout(_lyricsDebounceTimer);
+    if (_lyricsAbortCtrl) {
+        try { _lyricsAbortCtrl.abort(); } catch (e) {}
+        _lyricsAbortCtrl = null;
+    }
     const body = document.getElementById('drawer-body');
     const stageCol = document.getElementById('stage-lyrics-col');
     state.lrcLines = [];
+    state.lrcStageNodes = [];
+    state.lrcDrawerNodes = [];
     state.lrcActiveIdx = -1;
     state.lrcTrackId = track ? track.id : null;
     if (!track) {
@@ -3375,7 +3487,8 @@ async function loadLyricsDrawer(track, customQuery = '') {
             q: `${track.artist} ${track.title}`,
         });
         if (customQuery) params.set('custom_q', customQuery);
-        const res = await fetch(`/api/lyrics/${encodeURIComponent(track.id)}?${params.toString()}`);
+        _lyricsAbortCtrl = new AbortController();
+        const res = await fetch(`/api/lyrics/${encodeURIComponent(track.id)}?${params.toString()}`, { signal: _lyricsAbortCtrl.signal });
         const data = await res.json();
         if (getCurrentTrack()?.id !== track.id) return;
 
@@ -3415,6 +3528,7 @@ async function loadLyricsDrawer(track, customQuery = '') {
                         ${state.lrcLines.map((ln, idx) => `<div class="lrc-line ${ln.section ? 'is-section' : ''}" data-idx="${idx}" onclick="handleLyricLineClick(${idx})">${esc(ln.text)}</div>`).join('')}
                     </div>
                 `;
+                state.lrcDrawerNodes = Array.from(body.querySelectorAll('#lrc-stage .lrc-line'));
                 state.lrcActiveIdx = -2;
                 syncKaraokeLyrics(audio.currentTime || 0);
                 return;
@@ -3429,6 +3543,7 @@ async function loadLyricsDrawer(track, customQuery = '') {
             `;
         }
     } catch (e) {
+        if (e && e.name === 'AbortError') return;
         if (state.drawerMode === 'lyrics') body.innerHTML = '<div class="empty-box"><strong>Не удалось загрузить текст</strong></div>';
         if (stageCol) stageCol.innerHTML = '<div class="empty-box" style="margin:auto;"><strong>Не удалось загрузить текст</strong></div>';
     }
@@ -3476,6 +3591,7 @@ function openYmStage() {
     updatePlayerToolsBadge();
     const cur = getCurrentTrack();
     if (cur) {
+        loadCurrentTrackStats(cur);
         if (state.lrcTrackId !== cur.id) loadLyricsDrawer(cur);
         else {
             state.lrcActiveIdx = -2;
@@ -4191,8 +4307,18 @@ audio.addEventListener('loadedmetadata', () => {
         }
     }
     pushPlayerStateToIsland(true);
-    if (cur && state.lrcIsEstimated && audio.duration && Math.abs(audio.duration - state.lrcLoadedDuration) > 6) {
-        loadLyricsDrawer(cur);
+    if (cur && state.lrcIsEstimated && state.lrcBaseLines.length && audio.duration && isFinite(audio.duration) && state.lrcLoadedDuration > 10 && Math.abs(audio.duration - state.lrcLoadedDuration) > 4) {
+        const ratio = audio.duration / state.lrcLoadedDuration;
+        if (ratio > 0.45 && ratio < 2.2) {
+            state.lrcBaseLines = state.lrcBaseLines.map(ln => ({
+                ...ln,
+                time: Math.max(0, Math.round(ln.time * ratio * 100) / 100),
+            }));
+            state.lrcLines = applySavedLyricCalibration(cur.id, state.lrcBaseLines);
+            state.lrcLoadedDuration = Math.round(audio.duration);
+            state.lrcActiveIdx = -2;
+            syncKaraokeLyrics(audio.currentTime || 0);
+        }
     }
 });
 runIslandCommandLoop();
@@ -5342,29 +5468,31 @@ function renderStageStatsRow(stats) {
     row.innerHTML = pills.join('');
 }
 
+let _statsFetchTimer = null;
+
 async function loadCurrentTrackStats(track) {
+    clearTimeout(_statsFetchTimer);
     renderStageStatsRow(null);
     if (!track || !track.id || track.source === 'radio') return;
-    // Показываем известные plays/likes мгновенно
+    // Показываем известные plays/likes мгновенно (из кэша или метаданных трека)
+    const cached = state.trackStatsCache[track.id];
+    if (cached) {
+        renderStageStatsRow(cached);
+        return;
+    }
     if (track.plays || track.likes) {
         renderStageStatsRow({ plays: Number(track.plays || 0), likes: Number(track.likes || 0) });
     }
-    // На ПК и на открытом Stage догружаем полную статистику в фоне
-    const isDesktopViewport = window.innerWidth > 840 && !isAndroidApp;
-    if (!isDesktopViewport && !state.stageOpen) return;
-    const stats = await fetchTrackStats(track);
-    if (!stats || getCurrentTrack()?.id !== track.id) return;
-    renderStageStatsRow(stats);
-    // На ПК аккуратно дописываем статистику в строку статуса плеера
-    if (isDesktopViewport && (stats.plays > 0 || stats.likes > 0)) {
-        const stEl = document.getElementById('np-status');
-        if (stEl && !stEl.textContent.includes('▶') && !stEl.textContent.includes('Загрузка') && !stEl.textContent.includes('Буферизация')) {
-            const p = [];
-            if (stats.plays > 0) p.push(`▶ ${formatCompactCount(stats.plays)}`);
-            if (stats.likes > 0) p.push(`♥ ${formatCompactCount(stats.likes)}`);
-            if (p.length) stEl.textContent = `${stEl.textContent} · ${p.join(' · ')}`;
-        }
-    }
+    // Догружаем полную статистику только если открыт Stage и с задержкой 2.8с —
+    // чтобы не грузить ЦП и сеть на старте каждого трека (в меню ⋮ грузится по клику)
+    if (!state.stageOpen) return;
+    const targetId = track.id;
+    _statsFetchTimer = setTimeout(async () => {
+        if (!state.stageOpen || getCurrentTrack()?.id !== targetId) return;
+        const stats = await fetchTrackStats(track);
+        if (!stats || getCurrentTrack()?.id !== targetId) return;
+        renderStageStatsRow(stats);
+    }, 2800);
 }
 
 function playNextInQueue(track) {

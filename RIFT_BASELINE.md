@@ -1,22 +1,22 @@
-# Rift v8.2.22 — Актуальная база (Baseline) и сводка патчей v8.2.16–v8.2.22
+# Rift v8.2.23 — Актуальная база (Baseline) и сводка патчей v8.2.16–v8.2.23
 
-> **Правило работы с патчами:** начиная с **`v8.2.22`**, этот срез является единой точкой отсчёта (clean baseline).
-> Прошлые патчи (`v8.2.15` и ниже, а также промежуточные `v8.2.16`–`v8.2.19`) **не подтягивать и не накатывать повторно** — все их изменения уже объединены в текущем коде. Все следующие обновления строить строго поверх `v8.2.22`.
+> **Правило работы с патчами:** начиная с **`v8.2.23`**, этот срез является единой точкой отсчёта (clean baseline).
+> Прошлые патчи (`v8.2.15` и ниже, а также промежуточные `v8.2.16`–`v8.2.19`) **не подтягивать и не накатывать повторно** — все их изменения уже объединены в текущем коде. Все следующие обновления строить строго поверх `v8.2.23`.
 
 ---
 
 ## 1. Текущая версия и синхронизация билда
 
-* **Версия приложения (`config.py` → `APP_VERSION`):** `8.2.22`
-* **Android (`android/app/build.gradle.kts`):** `versionCode = 842`, `versionName = "8.2.22"`
-* **Android User-Agent (`MainActivity.kt`, `RiftPlaybackService.kt`):** `RiftAndroid/8.2.22`
-* **Веб-шаблон (`web/templates/player.html`):** `v8.2.22`
+* **Версия приложения (`config.py` → `APP_VERSION`):** `8.2.23`
+* **Android (`android/app/build.gradle.kts`):** `versionCode = 843`, `versionName = "8.2.23"`
+* **Android User-Agent (`MainActivity.kt`, `RiftPlaybackService.kt`):** `RiftAndroid/8.2.23`
+* **Веб-шаблон (`web/templates/player.html`):** `v8.2.23`
 * **Стек:** Python (Flask + Waitress + SQLite + PyWebView/WebView2 на Windows), Android (Kotlin + WebView + Chaquopy Python 3.12 + MediaSession/ForegroundService), Vanilla JS/CSS.
 * **Источники:** Яндекс Музыка (320 кбит/с по токену), SoundCloud (без токена, 4-уровневый fallback), YouTube Music (без токена), локальная офлайн-папка (`offline_music/`).
 
 ---
 
-## 2. Объединённые патчи (`v8.2.16` → `v8.2.22`)
+## 2. Объединённые патчи (`v8.2.16` → `v8.2.23`)
 
 ### `v8.2.16` — Оптимизация CPU и RAM (Windows WebView2 + GPU-рендер)
 * **`rift_desktop.py`:**
@@ -74,7 +74,7 @@
   * Добавлены `openPlayerToolsMenu()`, `runPlayerToolAction()`, `getSleepTimerLabel()` и `updatePlayerToolsBadge()` для меню инструментов `⋮` (таймер сна переключается прямо внутри меню с живым счётчиком минут).
   * Добавлена безопасная проверка `?.` для скрытых кнопок `#btn-lyrics` / `#btn-queue`.
 
-### `v8.2.22` — Фикс паузы/включения экрана Android, поиск без цензуры (без VPN) и похожие исполнители
+### `v8.2.23` — Фикс паузы/включения экрана Android, поиск без цензуры (без VPN) и похожие исполнители
 * **Android (`MainActivity.kt`, `RiftPlaybackService.kt` + `web/static/js/player.js`):**
   * `KeepAliveWebView`: удерживает `View.VISIBLE` при блокировке/включении экрана, не давая Chromium WebView сбрасывать `<audio>`.
   * `RiftPlaybackService.updateNowPlayingDirect()`: прямое обновление сервиса внутри процесса без `BackgroundServiceStartNotAllowedException` на Android 12–16.
@@ -89,7 +89,7 @@
 
 ---
 
-## 3. Хоткеи и управление (актуально для `v8.2.22`)
+## 3. Хоткеи и управление (актуально для `v8.2.23`)
 
 | Клавиша / жест | Действие |
 | :--- | :--- |
@@ -110,7 +110,7 @@
 
 ## 4. Состав архива baseline (`18` файлов)
 
-1. `RIFT_BASELINE.md` — этот файл (единая база состояния и патчей `v8.2.16`–`v8.2.22`)
+1. `RIFT_BASELINE.md` — этот файл (единая база состояния и патчей `v8.2.16`–`v8.2.23`)
 2. `.github/workflows/build.yml` — GitHub Actions сборка Windows EXE (PyInstaller + ZIP + Release)
 3. `config.py` — пути, лимиты кэша, `APP_VERSION`, атомарная запись JSON
 4. `rift.py` — Flask/Waitress API (ЯМ, SC, YTM, Wave, Lyrics, Offline, Wi-Fi sync, Stats, Durations)
@@ -121,7 +121,7 @@
 9. `web/static/css/player.css` — стили, темы (`OLED` / `Тёмная` / кастомная), пресеты (`Качество` / `Производительность`)
 10. `web/static/js/player.js` — вся клиентская логика, EQ Web Audio, караоке-синхронизация, меню `⋮`, хоткеи
 11. `web/static/js/island.js` — клиент мини-островка
-12. `android/app/build.gradle.kts` — Gradle + Chaquopy Python 3.12 (`versionCode = 842`)
+12. `android/app/build.gradle.kts` — Gradle + Chaquopy Python 3.12 (`versionCode = 843`)
 13. `android/app/src/main/python/android_entry.py` — запуск локального сервера Rift внутри Android
 14. `android/app/src/main/java/com/rift/music/MainActivity.kt` — WebView + JS Bridge + media keys
 15. `android/app/src/main/java/com/rift/music/RiftPlaybackService.kt` — Foreground Service + MediaSession (Galaxy Buds 3 / AVRCP)
@@ -131,9 +131,9 @@
 
 ---
 
-## 5. Чеклист при выпуске следующего патча (`v8.2.23+`)
+## 5. Чеклист при выпуске следующего патча (`v8.2.24+`)
 
-1. Работать **только от текущего кода `v8.2.22`** (не откатывать и не накладывать старые архивы).
+1. Работать **только от текущего кода `v8.2.23`** (не откатывать и не накладывать старые архивы).
 2. Поднять версию синхронно в 5 файлах:
    * `config.py` (`APP_VERSION`)
    * `web/templates/player.html` (`.brand-tag`)
@@ -144,5 +144,5 @@
 4. Проверить синтаксис Python (`ast.parse`), баланс скобок CSS и валидацию JS.
 5. Запушить и собрать релиз:
    ```powershell
-   git add .; git commit -m "Rift v8.2.22: fix Android pause/wake, uncensored VPN-free search, similar artists"; git push origin main; git tag -f v8.2.22; git push -f origin v8.2.22
+   git add .; git commit -m "Rift v8.2.23: faster track loading + low-CPU lyrics stage & desktop"; git push origin main; git tag -f v8.2.23; git push -f origin v8.2.23
    ```

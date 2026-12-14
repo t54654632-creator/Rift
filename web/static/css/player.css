@@ -4039,3 +4039,43 @@ body.theme-dark .filter-pill.uncensored.active {
     vertical-align: middle;
     line-height: 1;
 }
+
+
+/* ==============================================================================
+   RIFT v8.2.23 — LOW-CPU LYRICS STAGE & FAST START OPTIMIZATIONS (3440x1440 / 4-CORE)
+   ============================================================================== */
+.ym-stage-lyrics-col {
+    mask-image: none !important;
+    -webkit-mask-image: none !important;
+    contain: strict;
+    padding: 8vh 24px 20vh 8px;
+}
+.ym-lrc-line,
+.lrc-line {
+    contain: layout style;
+}
+.ym-lrc-line {
+    transition: opacity 0.22s ease, color 0.18s ease, transform 0.22s ease-out, background 0.18s ease !important;
+}
+.ym-lrc-line.active {
+    text-shadow: none !important;
+    animation: none !important;
+    transform: translate3d(0, 0, 0) scale(1.045) !important;
+}
+.lrc-line.active {
+    text-shadow: none !important;
+    animation: none !important;
+}
+/* Более лёгкий blur (8px вместо 12-22px) — визуально тот же эффект стекла при в 2-3 раза меньшей нагрузке на ЦП/GPU */
+body.theme-oled.preset-quality .topbar,
+body.theme-oled.preset-quality .player-bar,
+body.theme-oled.preset-quality .side-drawer {
+    backdrop-filter: blur(8px) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+}
+body.theme-dark.preset-quality .topbar,
+body.theme-dark.preset-quality .player-bar,
+body.theme-dark.preset-quality .side-drawer {
+    backdrop-filter: blur(7px) !important;
+    -webkit-backdrop-filter: blur(7px) !important;
+}

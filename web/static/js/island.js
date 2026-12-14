@@ -124,11 +124,18 @@ volHit.addEventListener('pointerup', () => { volDragging = false; });
 volHit.addEventListener('pointercancel', () => { volDragging = false; });
 window.addEventListener('pointerup', () => { volDragging = false; });
 
+const _islTcEl = document.getElementById('tc');
+const _islTtEl = document.getElementById('tt');
+const _islPfillEl = document.getElementById('pfill');
+if (_islPfillEl) {
+    _islPfillEl.style.width = '100%';
+    _islPfillEl.style.transformOrigin = 'left center';
+}
 function renderTimeUi(){
-    document.getElementById('tc').textContent = isRadio ? 'LIVE' : fmt(curTime);
-    document.getElementById('tt').textContent = isRadio ? '∞' : fmt(curDur);
-    const pct = isRadio ? 100 : (curDur > 0 ? Math.min(100, (curTime / curDur) * 100) : 0);
-    document.getElementById('pfill').style.width = pct.toFixed(2) + '%';
+    if (_islTcEl) _islTcEl.textContent = isRadio ? 'LIVE' : fmt(curTime);
+    if (_islTtEl) _islTtEl.textContent = isRadio ? '∞' : fmt(curDur);
+    const ratio = isRadio ? 1 : (curDur > 0 ? Math.max(0, Math.min(1, curTime / curDur)) : 0);
+    if (_islPfillEl) _islPfillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
 }
 
 function applySnap(st){

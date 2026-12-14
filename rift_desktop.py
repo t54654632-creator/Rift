@@ -190,10 +190,16 @@ def _trim_win32_working_set(include_children: bool = False) -> None:
 def _start_periodic_ram_trimmer() -> None:
     def _loop():
         while not _shutdown_started.is_set():
-            _shutdown_started.wait(75.0)
+            _shutdown_started.wait(180.0)
             if _shutdown_started.is_set():
                 break
-            _trim_win32_working_set(include_children=True)
+            # Чистим только просроченные кэши Python (не трогаем Working Set активного WebView2,
+            # чтобы Windows не гоняла CPU на hard page faults; полное сжатие делается при сворачивании окна!)
+            try:
+                if hasattr(rift, "trim_backend_memory"):
+                    rift.trim_backend_memory(aggressive=False)
+            except Exception:
+                pass
     threading.Thread(target=_loop, name="rift-ram-trimmer", daemon=True).start()
 
 
@@ -204,7 +210,7 @@ def _configure_webview2_low_ram_env() -> None:
     flags = [
         "--process-per-site",
         "--renderer-process-limit=1",
-        "--js-flags=--max-old-space-size=96",
+        "--js-flags=--max-old-space-size=192",
         "--disk-cache-size=20971520",
         "--media-cache-size=12582912",
         "--disable-background-networking",
@@ -985,7 +991,7 @@ class PyWebViewIslandAPI:
                 time.sleep(0.12)
 
             while True:
-                time.sleep(2.5)
+                time.sleep(8.0)
                 if self._visible and not self._dragging:
                     h = self._hwnd()
                     if h:
@@ -1476,10 +1482,7 @@ def main() -> None:
             if os.path.exists(icon_path):
                 start_kwargs["icon"] = icon_path
 
-            threading.Thread(
-                target=lambda: (time.sleep(16.0), _trim_win32_working_set(include_children=True)),
-                daemon=True,
-            ).start()
+            # Не сбрасываем Working Set WebView2 в первые секунды работы (делаем только при сворачивании)
             webview.start(**start_kwargs)
             return
         except Exception as exc:

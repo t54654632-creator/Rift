@@ -637,7 +637,7 @@ def assemble_hls_audio(
                 time.sleep(0.25)
         raise RuntimeError(f"Сегмент {idx}: {last_err}")
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for idx, content, ct in pool.map(_download, enumerate(urls)):
             results[idx] = content
             if idx == 0 and ct:
@@ -5222,19 +5222,30 @@ def api_lyrics(track_id: str):
         except Exception as _exc:
             log.debug("LRCLIB relaxed fallback error: %s", _exc)
 
-        # NetEase Cloud Music — реальный синхронизированный LRC из интернета
-        ne_res = _fetch_netease_synced_lyrics(
-            clean_t, clean_a, duration=duration, parsed=parsed, allow_title_only=allow_title_only, raw_title=title
+        # Параллельный быстрый поиск: NetEase (sync LRC) + Genius (текст) одновременно!
+        f_ne = _search_pool.submit(
+            _fetch_netease_synced_lyrics,
+            clean_t, clean_a, duration, parsed, allow_title_only, title,
         )
-        if ne_res and ne_res.get("synced"):
-            cache_set(_data_cache, cache_key, ne_res, DATA_CACHE_TTL * 4)
-            return jsonify(ne_res)
-
-    # 6. Интернет-поиск обычного текста песни (Genius -> Lyrist -> Lyrics.ovh)
-    if plain_fallback is None and clean_t:
-        genius_res = _fetch_genius_web_lyrics(clean_t, clean_a, parsed, allow_title_only=allow_title_only)
-        if genius_res:
-            plain_fallback = genius_res
+        f_gen = (
+            _search_pool.submit(_fetch_genius_web_lyrics, clean_t, clean_a, parsed, allow_title_only)
+            if plain_fallback is None
+            else None
+        )
+        try:
+            ne_res = f_ne.result(timeout=4.5)
+            if ne_res and ne_res.get("synced"):
+                cache_set(_data_cache, cache_key, ne_res, DATA_CACHE_TTL * 4)
+                return jsonify(ne_res)
+        except Exception:
+            pass
+        if f_gen is not None and plain_fallback is None:
+            try:
+                genius_res = f_gen.result(timeout=4.5)
+                if genius_res:
+                    plain_fallback = genius_res
+            except Exception:
+                pass
 
     if plain_fallback is None and clean_t:
         lyrist_res = _fetch_lyrist_web_lyrics(clean_t, clean_a)
@@ -5292,66 +5303,76 @@ def _extract_stream_info_hq(
     source_url: str = "",
     exclude_profiles: set[str] | None = None,
 ) -> dict:
-    """Гарантирует максимальный доступный битрейт (320k для ЯМ, bestaudio для YTM/SC)."""
+    """Гарантирует максимальный битрейт и дедуплицирует параллельное извлечение (prefetch + play)."""
     tid = str(track_id or "").strip()
-    if tid.startswith("free_"):
-        mp3_url, ref = _get_free_stream_url(tid, fallback_url=source_url)
-        if not mp3_url:
-            raise RuntimeError("Прямая ссылка MP3 недоступна — найдите трек ещё раз")
-        hdrs = {
-            "User-Agent": _FREE_MIRROR_HEADERS["User-Agent"],
-            "Accept": "audio/mpeg,audio/*;q=0.9,*/*;q=0.8",
-        }
-        if ref:
-            hdrs["Referer"] = ref
-        meta = {
-            "url": mp3_url,
-            "headers": hdrs,
-            "ext": "mp3",
-            "content_type": "audio/mpeg",
-            "is_hls": False,
-        }
-        cache_set(_stream_cache, tid, meta, STREAM_CACHE_TTL)
-        return meta
-    if tid.startswith("ym_"):
-        if not force_refresh:
-            cached = cache_get(_stream_cache, tid)
-            if cached is not None:
-                return cached
-        ym_c = get_ym_client()
-        if ym_c is not None:
-            try:
-                raw_id = tid[3:]
-                infos = ym_c.tracks_download_info(raw_id, get_direct_links=True) or []
-                if not infos and ":" in raw_id:
-                    infos = ym_c.tracks_download_info(raw_id.split(":", 1)[0], get_direct_links=True) or []
-                if infos:
-                    best = max(
-                        infos,
-                        key=lambda d: (
-                            int(getattr(d, "bitrate_in_kbps", 0) or 0),
-                            1 if str(getattr(d, "codec", "") or "").lower() == "mp3" else 0,
-                        ),
-                    )
-                    direct = getattr(best, "direct_link", None) or (best.get_direct_link() if hasattr(best, "get_direct_link") else "")
-                    if direct:
-                        codec = str(getattr(best, "codec", "mp3") or "mp3").lower()
-                        meta = {
-                            "url": str(direct),
-                            "headers": {"User-Agent": HTTP_SESSION.headers["User-Agent"]},
-                            "ext": "m4a" if codec == "aac" else "mp3",
-                            "content_type": "audio/mp4" if codec == "aac" else "audio/mpeg",
-                            "is_hls": False,
-                            "bitrate": int(getattr(best, "bitrate_in_kbps", 0) or 0),
-                        }
-                        cache_set(_stream_cache, tid, meta, STREAM_CACHE_TTL)
-                        return meta
-            except Exception as exc:
-                log.debug("YM HQ direct stream fallback (%s): %s", tid, exc)
-    kwargs = {"force_refresh": force_refresh, "source_url": source_url}
-    if exclude_profiles is not None:
-        kwargs["exclude_profiles"] = exclude_profiles
-    return extract_stream_info(tid, **kwargs)
+    if not force_refresh and not exclude_profiles:
+        fast_hit = cache_get(_stream_cache, tid)
+        if fast_hit is not None:
+            return fast_hit
+
+    ext_lock = get_hls_track_lock(f"extract:{tid}")
+    with ext_lock:
+        if not force_refresh and not exclude_profiles:
+            fast_hit2 = cache_get(_stream_cache, tid)
+            if fast_hit2 is not None:
+                return fast_hit2
+
+        if tid.startswith("free_"):
+            mp3_url, ref = _get_free_stream_url(tid, fallback_url=source_url)
+            if not mp3_url:
+                raise RuntimeError("Прямая ссылка MP3 недоступна — найдите трек ещё раз")
+            hdrs = {
+                "User-Agent": _FREE_MIRROR_HEADERS["User-Agent"],
+                "Accept": "audio/mpeg,audio/*;q=0.9,*/*;q=0.8",
+            }
+            if ref:
+                hdrs["Referer"] = ref
+            meta = {
+                "url": mp3_url,
+                "headers": hdrs,
+                "ext": "mp3",
+                "content_type": "audio/mpeg",
+                "is_hls": False,
+            }
+            cache_set(_stream_cache, tid, meta, STREAM_CACHE_TTL)
+            return meta
+
+        if tid.startswith("ym_"):
+            ym_c = get_ym_client()
+            if ym_c is not None:
+                try:
+                    raw_id = tid[3:]
+                    infos = ym_c.tracks_download_info(raw_id, get_direct_links=True) or []
+                    if not infos and ":" in raw_id:
+                        infos = ym_c.tracks_download_info(raw_id.split(":", 1)[0], get_direct_links=True) or []
+                    if infos:
+                        best = max(
+                            infos,
+                            key=lambda d: (
+                                int(getattr(d, "bitrate_in_kbps", 0) or 0),
+                                1 if str(getattr(d, "codec", "") or "").lower() == "mp3" else 0,
+                            ),
+                        )
+                        direct = getattr(best, "direct_link", None) or (best.get_direct_link() if hasattr(best, "get_direct_link") else "")
+                        if direct:
+                            codec = str(getattr(best, "codec", "mp3") or "mp3").lower()
+                            meta = {
+                                "url": str(direct),
+                                "headers": {"User-Agent": HTTP_SESSION.headers["User-Agent"]},
+                                "ext": "m4a" if codec == "aac" else "mp3",
+                                "content_type": "audio/mp4" if codec == "aac" else "audio/mpeg",
+                                "is_hls": False,
+                                "bitrate": int(getattr(best, "bitrate_in_kbps", 0) or 0),
+                            }
+                            cache_set(_stream_cache, tid, meta, STREAM_CACHE_TTL)
+                            return meta
+                except Exception as exc:
+                    log.debug("YM HQ direct stream fallback (%s): %s", tid, exc)
+
+        kwargs = {"force_refresh": force_refresh, "source_url": source_url}
+        if exclude_profiles is not None:
+            kwargs["exclude_profiles"] = exclude_profiles
+        return extract_stream_info(tid, **kwargs)
 
 
 def _prefetch_audio_bytes_sync(track_id: str, meta: dict, source_url: str = "") -> None:
@@ -5425,6 +5446,46 @@ def api_prefetch(track_id: str):
 
     _prefetch_pool.submit(_job)
     return jsonify({"status": "queued"})
+
+
+@app.route("/api/prefetch/batch", methods=["POST"])
+def api_prefetch_batch():
+    """Прогревает до 3 ближайших треков очереди: 1-й (full bytes), 2-й и 3-й (meta_only URL)."""
+    data = request.get_json(silent=True) or {}
+    items = data.get("tracks") or []
+    queued = 0
+    for item in items[:3]:
+        if not isinstance(item, dict):
+            continue
+        tid = str(item.get("id") or "").strip()
+        if not tid or tid.startswith(("local_", "radio_")):
+            continue
+        src_url = str(item.get("url") or "").strip()
+        meta_only = bool(item.get("meta_only", True))
+        if hls_cache_get(tid) is not None:
+            continue
+        if meta_only and cache_get(_stream_cache, tid) is not None:
+            continue
+        key = f"{tid}:{int(meta_only)}"
+        with _cache_lock:
+            if key in _audio_prefetch_inflight:
+                continue
+            _audio_prefetch_inflight.add(key)
+
+        def _batch_job(t_id=tid, s_url=src_url, m_only=meta_only, k=key):
+            try:
+                meta = _extract_stream_info_hq(t_id, force_refresh=False, source_url=s_url)
+                if not m_only:
+                    _prefetch_audio_bytes_sync(t_id, meta, s_url)
+            except Exception as _exc:
+                log.debug("batch prefetch (%s): %s", t_id, _exc)
+            finally:
+                with _cache_lock:
+                    _audio_prefetch_inflight.discard(k)
+
+        _prefetch_pool.submit(_batch_job)
+        queued += 1
+    return jsonify({"ok": True, "queued": queued})
 
 
 @app.route("/api/stream/<track_id>")
@@ -5584,18 +5645,20 @@ def api_stream(track_id: str):
 
     status_code = 206 if upstream.status_code == 206 else 200
     ctype_final = resp_headers["Content-Type"]
+    clen_val = int(resp_headers.get("Content-Length") or 0)
+    rng_norm = (range_header or "").strip().lower()
+    is_full_from_zero = (not rng_norm) or (rng_norm == "bytes=0-")
     can_tee_cache = (
-        status_code == 200
-        and not range_header
-        and int(resp_headers.get("Content-Length") or 0) <= AUDIO_PREFETCH_MAX_BYTES
+        is_full_from_zero
+        and (clen_val == 0 or clen_val <= AUDIO_PREFETCH_MAX_BYTES)
     )
 
     def generate():
         tee_buf = bytearray() if can_tee_cache else None
         completed = False
         try:
-            # Первый чанк 32 КБ — браузер начинает декодировать и играть максимально быстро!
-            it = upstream.iter_content(chunk_size=32768)
+            # Первый чанк 16 КБ — браузер мгновенно начинает декодирование и звук стартует быстрее!
+            it = upstream.iter_content(chunk_size=16384)
             first = next(it, None)
             if first:
                 if tee_buf is not None:
@@ -7898,7 +7961,7 @@ def run_server(host: str = "127.0.0.1", port: int = 8000) -> None:
         from waitress import serve
 
         log.info("Rift v%s (Waitress WSGI): http://%s:%s", APP_VERSION, host, port)
-        serve(app, host=host, port=port, threads=6, channel_timeout=60, _quiet=True)
+        serve(app, host=host, port=port, threads=16, channel_timeout=60, _quiet=True)
     except ImportError:
         log.info("Rift v%s (Flask dev server): http://%s:%s", APP_VERSION, host, port)
         app.run(host=host, port=port, debug=False, threaded=True, use_reloader=False)

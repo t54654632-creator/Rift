@@ -153,7 +153,7 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_NO_CACHE
-                userAgentString = "$userAgentString RiftAndroid/8.2.22"
+                userAgentString = "$userAgentString RiftAndroid/8.2.23"
             }
             addJavascriptInterface(RiftAndroidBridge(), "RiftAndroid")
             webViewClient = object : WebViewClient() {
