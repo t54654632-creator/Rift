@@ -3967,3 +3967,75 @@ body.theme-dark .tm-item.active-opt .tm-right-tag {
         height: 26px;
     }
 }
+
+
+/* ==============================================================================
+   RIFT v8.2.22 — UNCENSORED / VPN-FREE SOURCE STYLING & EXPLICIT TAG
+   ============================================================================== */
+.src-badge.free {
+    background: rgba(16, 185, 129, 0.18);
+    color: #34d399;
+    border: 1px solid rgba(52, 211, 153, 0.32);
+}
+.card-src-pill.free {
+    color: #34d399;
+    border-color: rgba(52, 211, 153, 0.45);
+}
+body.theme-dark .src-badge.free,
+body.theme-dark .card-src-pill.free {
+    background: rgba(255, 255, 255, 0.08);
+    color: #cfd4df;
+    border-color: rgba(255, 255, 255, 0.14);
+}
+.track-row.active.src-free {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(52, 211, 153, 0.36);
+}
+.track-row.active.src-free .tr-title,
+.track-row.active.src-free .tr-idx,
+.track-row.active.src-free .eq-mini {
+    color: #34d399;
+}
+body.theme-dark .track-row.active.src-free {
+    background: rgba(255, 255, 255, 0.065);
+    border-color: rgba(255, 255, 255, 0.1);
+}
+body.theme-dark .track-row.active.src-free .tr-title,
+body.theme-dark .track-row.active.src-free .tr-idx,
+body.theme-dark .track-row.active.src-free .eq-mini {
+    color: #ffffff;
+}
+body.playing-free .np-status { color: #34d399; }
+body.playing-free .prog-fill {
+    background: linear-gradient(90deg, #10b981 0%, #00f5d4 100%);
+    box-shadow: 0 0 10px rgba(16, 185, 129, 0.42);
+}
+body.theme-dark.playing-free .np-status { color: #7e8494; }
+body.theme-dark.playing-free .prog-fill { background: #d4d8e2; box-shadow: none; }
+
+.filter-pill.uncensored.active {
+    background: linear-gradient(90deg, #10b981, #00f5d4);
+    color: #05110b;
+    border-color: transparent;
+}
+body.theme-dark .filter-pill.uncensored.active {
+    background: #e6e8ee;
+    color: #050507;
+    border-color: #e6e8ee;
+}
+.tr-explicit-tag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    margin-left: 5px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--text);
+    font-size: 9.5px;
+    font-weight: 850;
+    vertical-align: middle;
+    line-height: 1;
+}

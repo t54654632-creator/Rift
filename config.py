@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 APP_NAME = "Rift"
-APP_VERSION = "8.2.21"
+APP_VERSION = "8.2.22"
 
 
 def _is_writable_dir(path: str) -> bool:
@@ -96,6 +96,11 @@ ALLOWED_IMAGE_HOST_SUFFIXES = (
     "soundcloud.com",
     "gstatic.com",
     "youtube.com",
+    "hitmotop.com",
+    "hitmo.net",
+    "muzofond.fm",
+    "muzofond.org",
+    "mp3party.net",
 )
 
 

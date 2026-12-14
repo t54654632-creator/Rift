@@ -1966,7 +1966,7 @@ def api_sources_status():
 def api_taste_signal():
     data = request.get_json(silent=True) or {}
     track = data.get("track") or {}
-    if track.get("source") not in ("ym", "ytm", "sc"):
+    if track.get("source") not in ("ym", "ytm", "sc", "free"):
         return jsonify({"ok": True})
     event_type = str(data.get("event") or "play").strip().lower()
     if event_type not in ("play", "engaged", "complete", "like", "skip", "dislike"):
@@ -3052,7 +3052,7 @@ def _fill_missing_ytm_durations(
         if isinstance(t, dict)
         and t.get("id")
         and int(t.get("duration") or 0) <= 0
-        and not str(t.get("id")).startswith(("ym_", "sc_", "local_", "radio_"))
+        and not str(t.get("id")).startswith(("ym_", "sc_", "local_", "radio_", "free_"))
     ]
     if not missing:
         return tracks
@@ -3317,6 +3317,11 @@ def api_track_stats(track_id: str):
             else:
                 payload["note"] = "Счётчик прослушиваний ЯМ скрыт API"
 
+        elif tid.startswith("free_"):
+            payload["source"] = "free"
+            payload["bitrate"] = "MP3 · Без VPN"
+            payload["note"] = "Открытое зеркало MP3 без цензуры и VPN"
+
         elif tid.startswith("local_"):
             payload["note"] = "Локальный файл из офлайн-папки"
 
@@ -3346,6 +3351,698 @@ def api_track_stats(track_id: str):
     return jsonify(payload)
 
 
+# ==============================================================================
+# v8.2.22 — VPN-FREE DIRECT MP3 MIRRORS, UNCENSORED SEARCH & SIMILAR ARTISTS
+# ==============================================================================
+
+_free_url_lock = threading.Lock()
+_free_stream_urls: dict[str, tuple[str, str]] = {}  # track_id -> (mp3_url, referer)
+
+_FREE_MIRROR_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8",
+}
+
+_UNCENSORED_PENALTY_RE = re.compile(
+    r"\b("
+    r"clean|censored|radio\s*edit|edited|без\s*мата|цензур\w*|"
+    r"minus|минус\w*|instrumental|инструментал\w*|karaoke|караоке|"
+    r"sped\s*up|speed\s*up|slowed|reverb|nightcore|8d|"
+    r"cover|кавер|acoustic|акустик\w*|remix|ремикс|bootleg|mashup|live|концерт|"
+    r"ringtone|рингтон|фрагмент|отрывок|snippet|сниппет|tik\s*tok|тик\s*ток"
+    r")\b",
+    re.I,
+)
+_UNCENSORED_BOOST_RE = re.compile(
+    r"\b(explicit|uncensored|без\s*цензур\w*|оригинал|original|полная\s*версия|full)\b",
+    re.I,
+)
+_QUERY_CLEAN_NOISE_RE = re.compile(
+    r"[\(\[]\s*(?:clean|censored|radio\s*edit|edited|explicit|uncensored|без\s*мата|без\s*цензуры|версия\s*без\s*мата)\s*[\)\]]",
+    re.I,
+)
+
+
+def _register_free_stream_url(tid: str, mp3_url: str, referer: str = "") -> None:
+    if not tid or not mp3_url:
+        return
+    with _free_url_lock:
+        _free_stream_urls[tid] = (mp3_url, referer)
+        if len(_free_stream_urls) > 600:
+            for k in list(_free_stream_urls.keys())[:150]:
+                _free_stream_urls.pop(k, None)
+
+
+def _get_free_stream_url(tid: str, fallback_url: str = "") -> tuple[str, str]:
+    with _free_url_lock:
+        hit = _free_stream_urls.get(tid)
+    if hit and hit[0]:
+        return hit
+    url = str(fallback_url or "").strip()
+    if not url:
+        try:
+            with get_db() as conn:
+                row = conn.execute("SELECT webpage_url FROM tracks WHERE id = ?", (tid,)).fetchone()
+                if row and row["webpage_url"]:
+                    url = str(row["webpage_url"]).strip()
+        except Exception:
+            pass
+    if not url:
+        return "", ""
+    parsed = urllib.parse.urlparse(url)
+    ref = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
+    return url, ref
+
+
+def _search_hitmotop_tracks(query: str, limit: int = 16) -> list[dict]:
+    """Поиск прямых MP3 на rus.hitmotop.com / mp3.hitmo.net (работает в РФ без VPN)."""
+    tracks: list[dict] = []
+    seen: set[str] = set()
+    for host in ("https://rus.hitmotop.com", "https://mp3.hitmo.net"):
+        try:
+            r = HTTP_SESSION.get(
+                f"{host}/search",
+                params={"q": query},
+                headers={**_FREE_MIRROR_HEADERS, "Referer": f"{host}/"},
+                timeout=(3.5, 5.5),
+            )
+            if r.status_code != 200 or not r.text:
+                continue
+            body = r.text
+            # Извлекаем блоки треков вместе с data-musmeta и длительностью
+            item_blocks = re.findall(
+                r'data-musmeta=([\'"])(\{.*?\})\1(.*?)(?=data-musmeta=|\Z)',
+                body,
+                flags=re.S,
+            )
+            for _qch, raw_json, tail in item_blocks:
+                try:
+                    meta = json.loads(_html.unescape(raw_json))
+                except Exception:
+                    continue
+                if not isinstance(meta, dict):
+                    continue
+                mp3_url = str(meta.get("url") or "").strip()
+                if not mp3_url:
+                    continue
+                if mp3_url.startswith("//"):
+                    mp3_url = "https:" + mp3_url
+                elif mp3_url.startswith("/"):
+                    mp3_url = host + mp3_url
+                if not mp3_url.startswith(("http://", "https://")):
+                    continue
+                title = _html.unescape(str(meta.get("title") or "").strip()) or "Без названия"
+                artist = _html.unescape(str(meta.get("artist") or "").strip()) or "Неизвестный исполнитель"
+                cover = str(meta.get("img") or "").strip()
+                if cover.startswith("//"):
+                    cover = "https:" + cover
+                elif cover.startswith("/"):
+                    cover = host + cover
+                if cover.endswith("no-cover.png") or "/img/no-cover" in cover:
+                    cover = ""
+
+                dur = 0
+                m_dur = re.search(r'track__fulltime[^>]*>\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*<', tail[:900])
+                if m_dur:
+                    dur = parse_duration_seconds(m_dur.group(1))
+
+                tid = "free_" + hashlib.sha1(mp3_url.encode("utf-8")).hexdigest()[:14]
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                _register_free_stream_url(tid, mp3_url, f"{host}/")
+                tracks.append({
+                    "id": tid,
+                    "source": "free",
+                    "title": title,
+                    "artist": artist,
+                    "album": "Без VPN · MP3",
+                    "duration": dur,
+                    "cover": cover,
+                    "webpage_url": mp3_url,
+                    "artist_id": "",
+                    "album_id": "",
+                    "uncensored_hint": True,
+                })
+                if len(tracks) >= limit:
+                    break
+            if tracks:
+                return tracks
+        except Exception as exc:
+            log.debug("Hitmotop mirror (%s) skipped: %s", host, exc)
+    return tracks
+
+
+def _search_muzofond_tracks(query: str, limit: int = 14) -> list[dict]:
+    """Поиск прямых MP3 на muzofond.fm / muzofond.org (работает в РФ без VPN)."""
+    tracks: list[dict] = []
+    seen: set[str] = set()
+    q_enc = urllib.parse.quote(query.strip(), safe="")
+    for host in ("https://muzofond.fm", "https://muzofond.org"):
+        try:
+            r = HTTP_SESSION.get(
+                f"{host}/search/{q_enc}",
+                headers={**_FREE_MIRROR_HEADERS, "Referer": f"{host}/"},
+                timeout=(3.5, 5.5),
+            )
+            if r.status_code != 200 or not r.text:
+                continue
+            blocks = re.findall(r'<li[^>]+class="[^"]*item[^"]*"[^>]*>(.*?)</li>', r.text, flags=re.S | re.I)
+            for blk in blocks:
+                m_url = re.search(r'data-url="([^"]+)"', blk, flags=re.I)
+                if not m_url:
+                    continue
+                mp3_url = _html.unescape(m_url.group(1).strip())
+                if mp3_url.startswith("//"):
+                    mp3_url = "https:" + mp3_url
+                elif mp3_url.startswith("/"):
+                    mp3_url = host + mp3_url
+                if not mp3_url.startswith(("http://", "https://")):
+                    continue
+                m_art = re.search(r'class="[^"]*artist[^"]*"[^>]*>(.*?)</', blk, flags=re.S | re.I)
+                m_trk = re.search(r'class="[^"]*track[^"]*"[^>]*>(.*?)</', blk, flags=re.S | re.I)
+                m_dur = re.search(r'class="[^"]*duration[^"]*"[^>]*>\s*(\d{1,2}:\d{2})\s*<', blk, flags=re.S | re.I)
+                artist = _html.unescape(re.sub(r"<[^>]+>", "", m_art.group(1)).strip()) if m_art else ""
+                title = _html.unescape(re.sub(r"<[^>]+>", "", m_trk.group(1)).strip()) if m_trk else ""
+                if not title and not artist:
+                    continue
+                dur = parse_duration_seconds(m_dur.group(1)) if m_dur else 0
+                tid = "free_" + hashlib.sha1(mp3_url.encode("utf-8")).hexdigest()[:14]
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                _register_free_stream_url(tid, mp3_url, f"{host}/")
+                tracks.append({
+                    "id": tid,
+                    "source": "free",
+                    "title": title or artist,
+                    "artist": artist or "Неизвестный исполнитель",
+                    "album": "Без VPN · MP3",
+                    "duration": dur,
+                    "cover": "",
+                    "webpage_url": mp3_url,
+                    "artist_id": "",
+                    "album_id": "",
+                    "uncensored_hint": True,
+                })
+                if len(tracks) >= limit:
+                    break
+            if tracks:
+                return tracks
+        except Exception as exc:
+            log.debug("Muzofond mirror (%s) skipped: %s", host, exc)
+    return tracks
+
+
+def _search_mp3party_tracks(query: str, limit: int = 12) -> list[dict]:
+    """Поиск прямых MP3 на mp3party.net (работает в РФ без VPN)."""
+    tracks: list[dict] = []
+    seen: set[str] = set()
+    host = "https://mp3party.net"
+    try:
+        r = HTTP_SESSION.get(
+            f"{host}/search",
+            params={"q": query},
+            headers={**_FREE_MIRROR_HEADERS, "Referer": f"{host}/"},
+            timeout=(3.5, 5.5),
+        )
+        if r.status_code != 200 or not r.text:
+            return []
+        blocks = re.findall(r'<div[^>]+class="[^"]*track__item[^"]*"[^>]*>(.*?)</div>\s*</div>', r.text, flags=re.S | re.I)
+        if not blocks:
+            blocks = re.findall(r'data-js-url="([^"]+)"[^>]*data-js-artist="([^"]*)"[^>]*data-js-title="([^"]*)"', r.text, flags=re.I)
+            for u, a, t in blocks:
+                mp3_url = _html.unescape(u.strip())
+                if mp3_url.startswith("/"):
+                    mp3_url = host + mp3_url
+                if not mp3_url.startswith(("http://", "https://")):
+                    continue
+                tid = "free_" + hashlib.sha1(mp3_url.encode("utf-8")).hexdigest()[:14]
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                _register_free_stream_url(tid, mp3_url, f"{host}/")
+                tracks.append({
+                    "id": tid,
+                    "source": "free",
+                    "title": _html.unescape(t.strip()) or "Без названия",
+                    "artist": _html.unescape(a.strip()) or "Неизвестный исполнитель",
+                    "album": "Без VPN · MP3",
+                    "duration": 0,
+                    "cover": "",
+                    "webpage_url": mp3_url,
+                    "artist_id": "",
+                    "album_id": "",
+                    "uncensored_hint": True,
+                })
+                if len(tracks) >= limit:
+                    break
+            return tracks
+        for blk in blocks:
+            m_url = re.search(r'(?:data-js-url|data-url|href)="([^"]+\.mp3[^"]*)"', blk, flags=re.I)
+            if not m_url:
+                continue
+            mp3_url = _html.unescape(m_url.group(1).strip())
+            if mp3_url.startswith("/"):
+                mp3_url = host + mp3_url
+            m_a = re.search(r'data-js-artist="([^"]+)"', blk, flags=re.I)
+            m_t = re.search(r'data-js-title="([^"]+)"', blk, flags=re.I)
+            artist = _html.unescape(m_a.group(1).strip()) if m_a else "Неизвестный исполнитель"
+            title = _html.unescape(m_t.group(1).strip()) if m_t else "Без названия"
+            tid = "free_" + hashlib.sha1(mp3_url.encode("utf-8")).hexdigest()[:14]
+            if tid in seen:
+                continue
+            seen.add(tid)
+            _register_free_stream_url(tid, mp3_url, f"{host}/")
+            tracks.append({
+                "id": tid,
+                "source": "free",
+                "title": title,
+                "artist": artist,
+                "album": "Без VPN · MP3",
+                "duration": 0,
+                "cover": "",
+                "webpage_url": mp3_url,
+                "artist_id": "",
+                "album_id": "",
+                "uncensored_hint": True,
+            })
+            if len(tracks) >= limit:
+                break
+    except Exception as exc:
+        log.debug("mp3party mirror skipped: %s", exc)
+    return tracks
+
+
+def _free_search_tracks(query: str, limit: int = 20) -> list[dict]:
+    """Параллельный поиск по открытым MP3-зеркалам, работающим в РФ без VPN."""
+    q = str(query or "").strip()
+    if not q:
+        return []
+    futs = [
+        _search_pool.submit(_search_hitmotop_tracks, q, limit),
+        _search_pool.submit(_search_muzofond_tracks, q, min(14, limit)),
+        _search_pool.submit(_search_mp3party_tracks, q, min(12, limit)),
+    ]
+    out: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_fps: set[str] = set()
+    for fut in futs:
+        try:
+            items = fut.result(timeout=6.5) or []
+            for t in items:
+                tid = str(t.get("id") or "")
+                if not tid or tid in seen_ids:
+                    continue
+                fp = _wave_track_fingerprint(t.get("artist") or "", t.get("title") or "")
+                if fp and fp in seen_fps:
+                    continue
+                seen_ids.add(tid)
+                if fp:
+                    seen_fps.add(fp)
+                out.append(t)
+        except Exception:
+            continue
+    return out[:limit]
+
+
+def _build_uncensored_query_variants(query: str, artist: str = "", title: str = "") -> list[str]:
+    """Строит варианты запроса для поиска незацензуренных треков (включая опечатки и строчки из песен)."""
+    raw = _QUERY_CLEAN_NOISE_RE.sub("", str(query or "")).strip()
+    raw = re.sub(r"[*•]+", " ", raw)
+    raw = re.sub(r"\s+", " ", raw).strip()
+
+    variants: list[str] = []
+
+    def _add(v: str) -> None:
+        v = re.sub(r"\s+", " ", str(v or "")).strip(" -–—")
+        if v and len(v) >= 2 and v.lower() not in {x.lower() for x in variants}:
+            variants.append(v)
+
+    if artist and title:
+        clean_t = _QUERY_CLEAN_NOISE_RE.sub("", title).strip()
+        clean_a = re.split(r",|&|feat\.?|ft\.?", artist, maxsplit=1, flags=re.I)[0].strip()
+        _add(f"{clean_a} {clean_t}")
+        _add(f"{clean_a} {clean_t} без цензуры")
+        _add(f"{clean_a} {clean_t} explicit")
+    if raw:
+        _add(raw)
+        low = raw.lower().replace("ё", "е")
+        # Частые опечатки / поиск по строчке песни (пример: «В мой траве 25 тгк» -> «В этой траве 25 тгк», «Люби меня как Троеточие» -> «Троеточие Люби меня»)
+        if "в мой траве" in low:
+            _add(re.sub(r"в\s+мой\s+траве", "в этой траве", raw, flags=re.I))
+            _add(re.sub(r"в\s+мой\s+траве", "в моей траве", raw, flags=re.I))
+        if "25 тгк" in low or "25тгк" in low:
+            _add("25 тгк")
+            _add("в этой траве 25 тгк")
+        if "троеточие" in low and "люби меня" in low:
+            _add("Троеточие Люби меня")
+            _add("Троеточие Люби меня как")
+        # Укороченный вариант без лишних предлогов/слов для точного попадания на MP3-зеркалах
+        words = [w for w in re.findall(r"[a-zа-яё0-9]+", low) if len(w) >= 2]
+        if len(words) >= 4:
+            _add(" ".join(words[:3]))
+            _add(" ".join(words[-3:]))
+        _add(f"{raw} без цензуры")
+
+    return variants[:5]
+
+
+def _score_uncensored_candidate(track: dict, query: str, artist_hint: str = "", title_hint: str = "") -> float:
+    """Ранжирует кандидаты: выше оригиналы без цензуры и рабочие без VPN, ниже clean/минус/sped-up."""
+    ttl = str(track.get("title") or "")
+    art = str(track.get("artist") or "")
+    combined = f"{art} {ttl}"
+    score = _track_matches_query_relevance(track, query)
+    if artist_hint or title_hint:
+        score = max(score, _track_matches_query_relevance(track, f"{artist_hint} {title_hint}".strip()))
+
+    src = str(track.get("source") or "")
+    # Зеркала без VPN и ЯМ получают приоритет доступности в РФ
+    if src == "free":
+        score += 24.0
+    elif src == "ym":
+        score += 18.0
+    elif src == "sc":
+        score += 10.0
+
+    if _UNCENSORED_BOOST_RE.search(combined) or track.get("explicit"):
+        score += 26.0
+    if _UNCENSORED_PENALTY_RE.search(combined):
+        score -= 75.0
+
+    dur = int(track.get("duration") or 0)
+    if 65 <= dur <= 420:
+        score += 8.0
+    elif 0 < dur < 45:
+        score -= 40.0  # Сниппеты / рингтоны вниз
+
+    return score
+
+
+def _search_uncensored_versions(
+    query: str,
+    artist: str = "",
+    title: str = "",
+    limit: int = 24,
+) -> list[dict]:
+    """Ищет полные версии трека без цензуры с приоритетом источников, работающих в РФ без VPN."""
+    variants = _build_uncensored_query_variants(query, artist=artist, title=title)
+    if not variants:
+        return []
+
+    primary_q = variants[0]
+    pool: list[dict] = []
+    futs = []
+
+    # 1. Прямые MP3-зеркала (без VPN) по основным вариантам запроса
+    for vq in variants[:3]:
+        futs.append(("free", _search_pool.submit(_free_search_tracks, vq, 16)))
+
+    # 2. Яндекс Музыка (работает без VPN) — проверяем наличие невырезанной / explicit-версии
+    ym_c = get_ym_client()
+    if ym_c is not None:
+        def _ym_explicit_search(q_str: str) -> list[dict]:
+            hits = search_ym_tracks(q_str, limit=12) or []
+            # Пытаемся подтянуть флаг explicit из API ЯМ при поиске без цензуры
+            try:
+                raw_ids = [t["id"][3:].split(":")[0] for t in hits[:8] if str(t.get("id", "")).startswith("ym_")]
+                if raw_ids:
+                    objs = ym_c.tracks(raw_ids) or []
+                    exp_map = {}
+                    for obj in objs:
+                        oid = str(getattr(obj, "id", "") or "")
+                        cw = str(getattr(obj, "content_warning", "") or "").lower()
+                        exp_map[oid] = (cw == "explicit")
+                    for t in hits:
+                        rid = t["id"][3:].split(":")[0] if str(t.get("id", "")).startswith("ym_") else ""
+                        if rid in exp_map and exp_map[rid]:
+                            t["explicit"] = True
+            except Exception:
+                pass
+            return hits
+
+        futs.append(("ym", _search_pool.submit(_ym_explicit_search, primary_q)))
+        if len(variants) > 1 and variants[1].lower() != primary_q.lower():
+            futs.append(("ym", _search_pool.submit(_ym_explicit_search, variants[1])))
+
+    # 3. Если пользователь ищет по строчке песни — пробуем быстро опознать трек через LRCLIB (2.5с таймаут)
+    if not artist and len(primary_q.split()) >= 3:
+        def _lyric_resolve_and_free(q_str: str) -> list[dict]:
+            try:
+                r = HTTP_SESSION.get("https://lrclib.net/api/search", params={"q": q_str}, timeout=(2.0, 2.5))
+                if r.status_code == 200:
+                    arr = r.json()
+                    if isinstance(arr, list) and arr:
+                        top = arr[0]
+                        t_name = str(top.get("trackName") or "").strip()
+                        a_name = str(top.get("artistName") or "").strip()
+                        if t_name and a_name:
+                            return _free_search_tracks(f"{a_name} {t_name}", limit=10)
+            except Exception:
+                pass
+            return []
+
+        futs.append(("free_lyr", _search_pool.submit(_lyric_resolve_and_free, primary_q)))
+
+    # 4. Быстрый резерв SC и YTM с коротким таймаутом (3.5с), чтобы БЕЗ VPN поиск никогда не тормозил!
+    futs.append(("sc", _search_pool.submit(_sc_search_tracks_resilient, primary_q, 10)))
+    futs.append(("ytm", _search_pool.submit(_ytm_search_safe, get_ytm(), f"{primary_q} original", "songs", 8)))
+
+    for kind, fut in futs:
+        t_out = 6.0 if kind in ("free", "ym") else 3.5
+        try:
+            items = fut.result(timeout=t_out) or []
+            if kind == "ytm":
+                for it in items:
+                    t = _attach_ytm_inline_views(normalize_ytm_track(it), it)
+                    if t:
+                        pool.append(t)
+            else:
+                pool.extend(items)
+        except Exception:
+            continue
+
+    # Дедупликация и ранжирование (с сохранением разных источников одного трека: БЕЗ ВПН + ЯМ + SC)
+    dedup: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_src_fp: set[tuple[str, str]] = set()
+    for t in pool:
+        if not isinstance(t, dict) or not t.get("id"):
+            continue
+        tid = str(t["id"])
+        if tid in seen_ids:
+            continue
+        src = str(t.get("source") or "ytm")
+        fp = _wave_track_fingerprint(t.get("artist") or "", t.get("title") or "")
+        if fp and (src, fp) in seen_src_fp:
+            continue
+        seen_ids.add(tid)
+        if fp:
+            seen_src_fp.add((src, fp))
+        dedup.append(t)
+
+    scored = [
+        (_score_uncensored_candidate(t, primary_q, artist_hint=artist, title_hint=title), idx, t)
+        for idx, t in enumerate(dedup)
+    ]
+    scored.sort(key=lambda kv: (kv[0], -kv[1]), reverse=True)
+    result = [x[2] for x in scored[:limit]]
+    save_tracks_bulk(result)
+    return result
+
+
+@app.route("/api/track/uncensored")
+def api_track_uncensored():
+    """Ищет незацензуренную версию трека (работает без VPN через прямые MP3-зеркала + ЯМ + SC/YTM)."""
+    q = request.args.get("q", "").strip()
+    title = request.args.get("title", "").strip()
+    artist = request.args.get("artist", "").strip()
+    if not q:
+        q = f"{artist} {title}".strip()
+    if not q:
+        return jsonify({"ok": False, "tracks": [], "error": "Укажи название трека"}), 400
+    cache_key = f"uncensored_v1:{q.lower()}:{artist.lower()}:{title.lower()}"
+    cached = cache_get(_data_cache, cache_key)
+    if cached is not None:
+        return jsonify(cached)
+    tracks = _search_uncensored_versions(q, artist=artist, title=title, limit=24)
+    payload = {"ok": True, "query": q, "tracks": tracks}
+    if tracks:
+        cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL)
+    return jsonify(payload)
+
+
+def _enrich_similar_artists(
+    artist_name: str,
+    artist_id: str,
+    source: str,
+    existing_similar: list[dict] | None = None,
+    tracks: list[dict] | None = None,
+    limit: int = 10,
+) -> list[dict]:
+    """Гарантирует блок «Похожие исполнители» у любого автора (ЯМ, YTM, SoundCloud), работает и без VPN."""
+    clean_name = str(artist_name or "").strip()
+    self_skel = _artist_skeleton(clean_name, strip_suffixes=True)
+    candidates: list[dict] = []
+
+    def _push_artist(a: dict | None) -> None:
+        if not isinstance(a, dict) or not a.get("id") or not a.get("name"):
+            return
+        aid = str(a["id"])
+        aname = str(a["name"]).strip()
+        if aid == str(artist_id):
+            return
+        askel = _artist_skeleton(aname, strip_suffixes=True)
+        if not askel or (self_skel and askel == self_skel):
+            return
+        candidates.append(a)
+
+    for a in existing_similar or []:
+        _push_artist(a)
+
+    # 1. Кросс-обогащение из Яндекс Музыки (работает в РФ без VPN!)
+    ym_c = get_ym_client()
+    if len(candidates) < 8 and ym_c is not None and clean_name:
+        try:
+            ym_aid = str(artist_id)[3:] if str(artist_id).startswith("ym_") else ""
+            if not ym_aid:
+                ym_aid, _ = resolve_ym_artist_id_for_wave(ym_c, "", clean_name)
+            if ym_aid:
+                brief = ym_c.artists_brief_info(ym_aid)
+                sim_list = getattr(brief, "similar_artists", None) or []
+                for sa in sim_list[:14]:
+                    sid = getattr(sa, "id", None)
+                    sname = getattr(sa, "name", None)
+                    if not sid or not sname:
+                        continue
+                    cov_uri = getattr(getattr(sa, "cover", None), "uri", None)
+                    cov = f"https://{cov_uri.replace('%%', '400x400')}" if cov_uri else ""
+                    cnts = getattr(sa, "counts", None)
+                    tc = int(getattr(cnts, "tracks", 0) or 0) if cnts else 0
+                    _push_artist({
+                        "id": f"ym_{sid}",
+                        "source": "ym",
+                        "name": str(sname),
+                        "cover": cov,
+                        "subscribers": f"{tc} треков · ЯМ" if tc else "Похожий · ЯМ",
+                    })
+
+                # Если в brief_info мало похожих — добираем из Моей волны по этому артисту!
+                if len(candidates) < 6:
+                    wave_tracks = fetch_ym_station_batch(
+                        ym_c,
+                        station=f"artist:{ym_aid}",
+                        limit=14,
+                        max_per_artist=1,
+                    ) or []
+                    wave_aids: list[str] = []
+                    for wt in wave_tracks:
+                        waid = str(wt.get("artist_id") or "")
+                        if waid.startswith("ym_") and waid[3:].isdigit() and waid[3:] != str(ym_aid):
+                            if waid[3:] not in wave_aids:
+                                wave_aids.append(waid[3:])
+                    if wave_aids:
+                        try:
+                            a_objs = ym_c.artists(wave_aids[:8]) or []
+                            for sa in a_objs:
+                                sid = getattr(sa, "id", None)
+                                sname = getattr(sa, "name", None)
+                                if not sid or not sname:
+                                    continue
+                                cov_uri = getattr(getattr(sa, "cover", None), "uri", None)
+                                cov = f"https://{cov_uri.replace('%%', '400x400')}" if cov_uri else ""
+                                cnts = getattr(sa, "counts", None)
+                                tc = int(getattr(cnts, "tracks", 0) or 0) if cnts else 0
+                                _push_artist({
+                                    "id": f"ym_{sid}",
+                                    "source": "ym",
+                                    "name": str(sname),
+                                    "cover": cov,
+                                    "subscribers": f"{tc} треков · ЯМ" if tc else "Похожий · ЯМ",
+                                })
+                        except Exception:
+                            pass
+        except Exception as exc:
+            log.debug("YM similar artists enrich skipped (%s): %s", clean_name, exc)
+
+    # 2. Соавторы (фиты) из треков самого артиста (очень точно для русского рэпа / андеграунда!)
+    if len(candidates) < 8 and tracks:
+        collab_names: list[str] = []
+        seen_c: set[str] = set()
+        for t in tracks[:24]:
+            art_str = str(t.get("artist") or "")
+            for part in re.split(r",|&|feat\.?|ft\.?|×|\bx\b", art_str, flags=re.I):
+                p = part.strip()
+                psk = _artist_skeleton(p, strip_suffixes=True)
+                if p and psk and psk != self_skel and psk not in seen_c:
+                    seen_c.add(psk)
+                    collab_names.append(p)
+                if len(collab_names) >= 6:
+                    break
+            if len(collab_names) >= 6:
+                break
+
+        if collab_names:
+            def _resolve_collab(cname: str) -> dict | None:
+                if ym_c is not None:
+                    try:
+                        hits = search_ym_artists(cname, limit=2) or []
+                        if hits:
+                            return hits[0]
+                    except Exception:
+                        pass
+                try:
+                    yh = _ytm_search_safe(get_ytm(), cname, "artists", 2)
+                    if yh:
+                        na = normalize_ytm_artist(yh[0])
+                        if na:
+                            na["source"] = "ytm"
+                            return na
+                except Exception:
+                    pass
+                return None
+
+            futs = [_search_pool.submit(_resolve_collab, cn) for cn in collab_names[:5]]
+            for fut in futs:
+                try:
+                    res_a = fut.result(timeout=3.5)
+                    if res_a:
+                        _push_artist(res_a)
+                except Exception:
+                    continue
+
+    # 3. Если всё ещё меньше 5 (например, без токена ЯМ) — подбираем похожих в YTM / SC
+    if len(candidates) < 5 and clean_name:
+        try:
+            yh = _ytm_search_safe(get_ytm(), clean_name, "artists", 8)
+            for it in yh:
+                na = normalize_ytm_artist(it)
+                if na:
+                    na["source"] = "ytm"
+                    _push_artist(na)
+        except Exception:
+            pass
+
+    ranked = _dedupe_and_rank_artists(candidates, "", limit * 2)
+    final: list[dict] = []
+    for a in ranked:
+        if str(a.get("id")) == str(artist_id):
+            continue
+        askel = _artist_skeleton(str(a.get("name") or ""), strip_suffixes=True)
+        if self_skel and askel == self_skel:
+            continue
+        final.append(a)
+        if len(final) >= limit:
+            break
+    return final
+
+
 @app.route("/api/search")
 def api_search():
     q = request.args.get("q", "").strip()
@@ -3354,6 +4051,7 @@ def api_search():
         "tracks": [],
         "ym_tracks": [],
         "sc_tracks": [],
+        "free_tracks": [],
         "artists": [],
         "albums": [],
     }
@@ -3369,7 +4067,7 @@ def api_search():
         return jsonify(res_link)
 
     ym_active = get_ym_client() is not None
-    cache_key = f"search_v87:{tab}:{int(ym_active)}:{q.lower()}"
+    cache_key = f"search_v89:{tab}:{int(ym_active)}:{q.lower()}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -3466,7 +4164,9 @@ def api_search():
         return merged[:limit]
 
     try:
-        if tab == "ym":
+        if tab == "uncensored":
+            res["free_tracks"] = _search_uncensored_versions(q, limit=24)
+        elif tab == "ym":
             if not ym_active:
                 res["error"] = get_ym_error() or "Добавьте токен Яндекс Музыки в настройках (⚙)"
                 return jsonify(res)
@@ -3542,6 +4242,7 @@ def api_search():
                 "ytm_alb": _search_pool.submit(_ytm_search_safe, ytm, q, "albums", 8),
                 "sc_tracks": _search_pool.submit(_sc_search_tracks_resilient, q, 10),
                 "sc_art": _search_pool.submit(_sc_search_artists_resilient, q, 4),
+                "free_tracks": _search_pool.submit(_free_search_tracks, q, 10),
             }
             if ym_active:
                 futs["ym_all"] = _search_pool.submit(search_ym_all, q, 16, 6, 8)
@@ -3599,14 +4300,19 @@ def api_search():
             except Exception as _exc:
                 log.debug("Игнорируемое исключение: %s", _exc)
 
+            try:
+                res["free_tracks"] = _rank_and_filter_search_tracks(futs["free_tracks"].result(timeout=6), q, strict=False)[:8]
+            except Exception as _exc:
+                log.debug("Free mirror search skipped: %s", _exc)
+
             res["artists"] = _merge_artists(ym_arts, ytm_arts, sc_arts, 6, tracks_hint=res["ym_tracks"] + res["tracks"] + res["sc_tracks"])
             res["albums"] = _merge_albums(ym_albs, ytm_albs, 10)
     except Exception as e:
         res["error"] = f"Ошибка поиска: {e}"
         return jsonify(res)
 
-    save_tracks_bulk(res["tracks"] + res["sc_tracks"])
-    if res["tracks"] or res["ym_tracks"] or res["sc_tracks"] or res["artists"] or res["albums"]:
+    save_tracks_bulk(res["tracks"] + res["sc_tracks"] + res["free_tracks"])
+    if res["tracks"] or res["ym_tracks"] or res["sc_tracks"] or res["free_tracks"] or res["artists"] or res["albums"]:
         cache_set(_data_cache, cache_key, res, DATA_CACHE_TTL)
     return jsonify(res)
 
@@ -3644,7 +4350,7 @@ def api_artist_resolve():
                     "subscribers": f"{len(sc_tracks)} треков · SoundCloud",
                     "tracks": sc_tracks,
                     "albums": [],
-                    "similar_artists": [],
+                    "similar_artists": _enrich_similar_artists(primary, "", "sc", tracks=sc_tracks),
                 }
             )
         return jsonify({"error": f"Исполнитель «{primary}» не найден в SoundCloud"}), 404
@@ -3669,24 +4375,38 @@ def api_artist_resolve():
 def api_artist(artist_id: str):
     prefer_ym = request.args.get("prefer_ym") == "1"
     name_hint = request.args.get("name", "").strip()
-    cache_key = f"artist_v88:{artist_id}:{int(prefer_ym)}"
+    cache_key = f"artist_v89:{artist_id}:{int(prefer_ym)}"
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
         return jsonify(cached)
 
-    # 1. Прямой артист Яндекс Музыки (ym_<id>) -> 100% 320k треки и альбомы из ЯМ!
+    # 1. Прямой артист Яндекс Музыки (ym_<id>) -> 100% 320k треки, альбомы и похожие авторы!
     if artist_id.startswith("ym_"):
         try:
             payload = fetch_ym_artist_page(artist_id[3:])
+            payload["similar_artists"] = _enrich_similar_artists(
+                payload.get("name") or name_hint,
+                payload.get("id") or artist_id,
+                "ym",
+                existing_similar=payload.get("similar_artists") or [],
+                tracks=payload.get("tracks") or [],
+            )
             cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL)
             return jsonify(payload)
         except Exception as e:
             return jsonify({"error": f"Не удалось загрузить артиста ЯМ: {e}"}), 502
 
-    # 2. Прямой артист SoundCloud (sc_<id>) -> треки из SoundCloud с 4-уровневым резервом!
+    # 2. Прямой артист SoundCloud (sc_<id>) -> треки из SoundCloud + похожие авторы!
     if artist_id.startswith("sc_"):
         try:
             payload = _sc_fetch_artist_page_resilient(artist_id[3:], name_hint=name_hint)
+            payload["similar_artists"] = _enrich_similar_artists(
+                payload.get("name") or name_hint,
+                payload.get("id") or artist_id,
+                "sc",
+                existing_similar=payload.get("similar_artists") or [],
+                tracks=payload.get("tracks") or [],
+            )
             if payload.get("tracks"):
                 cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL)
             return jsonify(payload)
@@ -3699,6 +4419,13 @@ def api_artist(artist_id: str):
             ym_aid, ym_disp = resolve_ym_artist_id_for_wave(get_ym_client(), "", name_hint)
             if ym_aid and normalize_artist_key(ym_disp) == normalize_artist_key(name_hint):
                 payload = fetch_ym_artist_page(ym_aid)
+                payload["similar_artists"] = _enrich_similar_artists(
+                    payload.get("name") or name_hint,
+                    payload.get("id") or f"ym_{ym_aid}",
+                    "ym",
+                    existing_similar=payload.get("similar_artists") or [],
+                    tracks=payload.get("tracks") or [],
+                )
                 cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL)
                 return jsonify(payload)
         except Exception as _exc:
@@ -3732,6 +4459,22 @@ def api_artist(artist_id: str):
                     al["source"] = "ytm"
                     albums.append(al)
 
+        ytm_related = []
+        rel_block = data.get("related") or {}
+        for it in rel_block.get("results") or []:
+            ra = normalize_ytm_artist(it)
+            if ra:
+                ra["source"] = "ytm"
+                ytm_related.append(ra)
+
+        similar_artists = _enrich_similar_artists(
+            name,
+            artist_id,
+            "ytm",
+            existing_similar=ytm_related,
+            tracks=tracks,
+        )
+
         save_tracks_bulk(tracks)
         payload = {
             "id": artist_id,
@@ -3742,7 +4485,7 @@ def api_artist(artist_id: str):
             "subscribers": subscribers,
             "tracks": tracks,
             "albums": albums[:14],
-            "similar_artists": [],
+            "similar_artists": similar_artists,
         }
         cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL)
         return jsonify(payload)
@@ -4296,7 +5039,7 @@ def api_lyrics(track_id: str):
         allow_title_only = False
         cache_key = f"lyrics_v83:{track_id}:{parsed.primary_artist.lower()}:{parsed.clean_title.lower()}:{duration // 5}"
         is_exact_ym = track_id.startswith("ym_")
-        is_exact_ytm = bool(track_id) and not track_id.startswith(("ym_", "sc_", "local_"))
+        is_exact_ytm = bool(track_id) and not track_id.startswith(("ym_", "sc_", "local_", "free_"))
 
     cached = cache_get(_data_cache, cache_key)
     if cached is not None:
@@ -4551,6 +5294,25 @@ def _extract_stream_info_hq(
 ) -> dict:
     """Гарантирует максимальный доступный битрейт (320k для ЯМ, bestaudio для YTM/SC)."""
     tid = str(track_id or "").strip()
+    if tid.startswith("free_"):
+        mp3_url, ref = _get_free_stream_url(tid, fallback_url=source_url)
+        if not mp3_url:
+            raise RuntimeError("Прямая ссылка MP3 недоступна — найдите трек ещё раз")
+        hdrs = {
+            "User-Agent": _FREE_MIRROR_HEADERS["User-Agent"],
+            "Accept": "audio/mpeg,audio/*;q=0.9,*/*;q=0.8",
+        }
+        if ref:
+            hdrs["Referer"] = ref
+        meta = {
+            "url": mp3_url,
+            "headers": hdrs,
+            "ext": "mp3",
+            "content_type": "audio/mpeg",
+            "is_hls": False,
+        }
+        cache_set(_stream_cache, tid, meta, STREAM_CACHE_TTL)
+        return meta
     if tid.startswith("ym_"):
         if not force_refresh:
             cached = cache_get(_stream_cache, tid)
@@ -4762,7 +5524,7 @@ def api_stream(track_id: str):
         )
 
     upstream = None
-    is_ytm_track = not track_id.startswith(("ym_", "sc_"))
+    is_ytm_track = not track_id.startswith(("ym_", "sc_", "free_"))
     tried_profiles: set[str] = set()
     max_attempts = 4 if is_ytm_track else 2
 
@@ -5033,7 +5795,7 @@ def api_library():
             """
             SELECT t.* FROM likes l
             JOIN tracks t ON t.id = l.track_id
-            WHERE t.source IN ('ym', 'ytm', 'sc')
+            WHERE t.source IN ('ym', 'ytm', 'sc', 'free')
             ORDER BY l.added_at DESC
             """
         ).fetchall()
@@ -5060,7 +5822,7 @@ def api_library():
             SELECT t.*, MAX(h.played_at) AS last_played
             FROM history h
             JOIN tracks t ON t.id = h.track_id
-            WHERE t.source IN ('ym', 'ytm', 'sc')
+            WHERE t.source IN ('ym', 'ytm', 'sc', 'free')
             GROUP BY t.id
             ORDER BY last_played DESC
             LIMIT 24
@@ -5268,7 +6030,7 @@ def api_playlist_detail(playlist_id: int):
             """
             SELECT t.* FROM playlist_tracks pt
             JOIN tracks t ON t.id = pt.track_id
-            WHERE pt.playlist_id = ? AND t.source IN ('ym', 'ytm', 'sc')
+            WHERE pt.playlist_id = ? AND t.source IN ('ym', 'ytm', 'sc', 'free')
             ORDER BY pt.position ASC, pt.added_at ASC
             """,
             (playlist_id,),
@@ -6472,7 +7234,7 @@ def _download_track_to_offline(track: dict) -> dict:
                     f.write(assembled)
                 os.replace(tmp_path, final_path)
             else:
-                is_ytm = not tid.startswith(("ym_", "sc_"))
+                is_ytm = not tid.startswith(("ym_", "sc_", "free_"))
                 tried_profiles: set[str] = set()
                 max_attempts = 4 if is_ytm else 2
                 downloaded_ok = False

@@ -70,7 +70,7 @@ const state = {
     ymPlTitle: '',
     searchQuery: '',
     searchTab: 'all',
-    searchData: { tracks: [], ym_tracks: [], sc_tracks: [], artists: [], albums: [] },
+    searchData: { tracks: [], ym_tracks: [], sc_tracks: [], free_tracks: [], artists: [], albums: [] },
     radioTag: 'top',
     radioStations: [],
     tasteMix: null,
@@ -152,6 +152,10 @@ const state = {
     batchSize: 10,
     batchTriggerAfter: 5,
     lastVolume: 0.9,
+    userPaused: false,
+    lastKnownPos: 0,
+    lastKnownTrackId: '',
+    needsReconnectOnPlay: false,
 };
 
 const audio = document.getElementById('audio');
@@ -439,7 +443,7 @@ function updateTimeLabels(cur, dur) {
 function buildStreamUrl(track, refresh = false) {
     const params = new URLSearchParams();
     if (refresh) params.set('refresh', '1');
-    if (track.source === 'sc' && track.webpage_url) params.set('url', track.webpage_url);
+    if ((track.source === 'sc' || track.source === 'free') && track.webpage_url) params.set('url', track.webpage_url);
     const qs = params.toString() ? `?${params.toString()}` : '';
     return `/api/stream/${encodeURIComponent(track.id)}${qs}`;
 }
@@ -592,8 +596,13 @@ async function playIndex(idx, isRetry = false) {
     }
 
     const track = state.queue[idx];
+    state.userPaused = false;
+    state.needsReconnectOnPlay = false;
+    state.lastKnownTrackId = track.id || '';
+    if (!isRetry) state.lastKnownPos = 0;
     document.body.classList.toggle('playing-ym', track.source === 'ym');
     document.body.classList.toggle('playing-sc', track.source === 'sc');
+    document.body.classList.toggle('playing-free', track.source === 'free');
 
     if (!isRetry) {
         triggerWarp();
@@ -649,7 +658,7 @@ async function playIndex(idx, isRetry = false) {
         ? 'Офлайн · Локальный файл'
         : (isRetry
             ? 'Повторное подключение...'
-            : (track.source === 'ym' ? 'Яндекс Музыка · Загрузка 320 кбит/с...' : (track.source === 'sc' ? 'SoundCloud · Загрузка потока...' : 'Подключаем поток...')));
+            : (track.source === 'free' ? 'Без VPN · Загрузка MP3...' : (track.source === 'ym' ? 'Яндекс Музыка · Загрузка 320 кбит/с...' : (track.source === 'sc' ? 'SoundCloud · Загрузка потока...' : 'Подключаем поток...'))));
 
     updateTimeLabels(0, track.duration || 0);
     updateLikeIcons();
@@ -712,7 +721,7 @@ async function prefetchNextTrack() {
         const next = state.queue[curIdx + 1];
         if (!next || next.source === 'radio' || next.source === 'local' || isTrackOffline(next.id)) return;
         const params = new URLSearchParams();
-        if (next.source === 'sc' && next.webpage_url) {
+        if ((next.source === 'sc' || next.source === 'free') && next.webpage_url) {
             params.set('url', next.webpage_url);
         }
         if (isPerfMode()) {
@@ -763,6 +772,7 @@ audio.addEventListener('playing', () => {
     const waveSuffix = state.activeWave?.label ? ` · ${state.activeWave.label}` : '';
     if (t.source === 'local') st.textContent = 'Офлайн-папка · Локальный файл';
     else if (isTrackOffline(t.id)) st.textContent = `Офлайн · ${badgeMeta(t.source).text}${waveSuffix}`;
+    else if (t.source === 'free') st.textContent = `Без VPN · MP3${waveSuffix}`;
     else if (t.source === 'ym') st.textContent = `Яндекс Музыка · 320k${waveSuffix}`;
     else if (t.source === 'sc') st.textContent = `SoundCloud${waveSuffix}`;
     else st.textContent = `YouTube Music${waveSuffix}`;
@@ -781,6 +791,10 @@ audio.addEventListener('timeupdate', () => {
     const cur = audio.currentTime || 0;
     const dur = audio.duration || 0;
     const t = getCurrentTrack();
+    if (t && cur > 0.2) {
+        state.lastKnownTrackId = t.id;
+        state.lastKnownPos = cur;
+    }
 
     // Сигналы Taste Engine: engaged (>= 28с или 40%) и complete (>= 80%)
     if (t && t.source !== 'radio') {
@@ -822,15 +836,73 @@ audio.addEventListener('ended', () => {
 audio.addEventListener('error', () => {
     const track = getCurrentTrack();
     if (!track) return;
+    // Если трек стоит на паузе (например, экран заблокировали/разблокировали на телефоне) —
+    // НЕ пропускаем и не сбрасываем его! Просто переподключим поток при снятии с паузы.
+    if (state.userPaused) {
+        state.needsReconnectOnPlay = true;
+        return;
+    }
     if (state.retryCountForCurrent < 1) {
         state.retryCountForCurrent++;
         toast(`Переподключаю «${track.title}»...`, true);
-        setTimeout(() => playIndex(state.currentIndex, true), 500);
+        setTimeout(() => {
+            if (!state.userPaused) playIndex(state.currentIndex, true);
+        }, 500);
         return;
     }
     toast(`Трек «${track.title}» недоступен — пропускаю`, true);
-    setTimeout(() => nextTrack(), 900);
+    setTimeout(() => {
+        if (!state.userPaused) nextTrack();
+    }, 900);
 });
+
+function reconnectCurrentTrackAtPos(targetSec = 0) {
+    const t = getCurrentTrack();
+    if (!t) return;
+    const seekSec = Math.max(0, Number(targetSec || 0));
+    state.needsReconnectOnPlay = false;
+    state.userPaused = false;
+    audio.src = buildStreamUrl(t, false);
+    audio.load();
+    const restorePos = () => {
+        if (seekSec > 0.5 && audio.duration && isFinite(audio.duration)) {
+            audio.currentTime = Math.min(seekSec, Math.max(0, audio.duration - 0.5));
+        }
+        audio.play().catch(() => {});
+    };
+    if (seekSec > 0.5) {
+        audio.addEventListener('loadedmetadata', restorePos, { once: true });
+    } else {
+        audio.play().catch(() => {});
+    }
+}
+
+function resumeOrReconnectPlayback() {
+    state.userPaused = false;
+    const t = getCurrentTrack();
+    if (!audio.src) {
+        if (state.queue.length) playIndex(Math.max(0, state.currentIndex));
+        else launchSmartWave();
+        return;
+    }
+    try {
+        if (eqState.ctx && eqState.ctx.state === 'suspended') {
+            eqState.ctx.resume().catch(() => {});
+        }
+    } catch (e) {}
+
+    const savedPos = (t && state.lastKnownTrackId === t.id) ? (state.lastKnownPos || audio.currentTime || 0) : (audio.currentTime || 0);
+    if (state.needsReconnectOnPlay || audio.error || audio.readyState === 0) {
+        reconnectCurrentTrackAtPos(savedPos);
+        return;
+    }
+    const p = audio.play();
+    if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+            if (!state.userPaused) reconnectCurrentTrackAtPos(savedPos);
+        });
+    }
+}
 
 function togglePlay() {
     if (!audio.src) {
@@ -838,8 +910,17 @@ function togglePlay() {
         else launchSmartWave();
         return;
     }
-    if (audio.paused) audio.play().catch(() => {});
-    else audio.pause();
+    if (audio.paused) {
+        resumeOrReconnectPlayback();
+    } else {
+        state.userPaused = true;
+        const t = getCurrentTrack();
+        if (t && audio.currentTime > 0) {
+            state.lastKnownTrackId = t.id;
+            state.lastKnownPos = audio.currentTime;
+        }
+        audio.pause();
+    }
 }
 
 function nextTrack() {
@@ -2260,6 +2341,7 @@ function navigate(view) {
 function badgeMeta(source) {
     if (source === 'ym') return { cls: 'ym', text: 'ЯМ' };
     if (source === 'sc') return { cls: 'sc', text: 'SC' };
+    if (source === 'free') return { cls: 'free', text: 'БЕЗ ВПН' };
     if (source === 'local') return { cls: 'local', text: 'ФАЙЛ' };
     return { cls: 'ytm', text: 'YTM' };
 }
@@ -2308,7 +2390,7 @@ function renderTrackListHtml(tracks, opts = {}) {
                     <div class="eq-mini"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div>
                 </div>
                 <div class="tr-info">
-                    <div class="tr-title">${esc(t.title)}</div>
+                    <div class="tr-title">${esc(t.title)}${t.explicit ? ' <span class="tr-explicit-tag" title="Оригинал без цензуры (Explicit)">E</span>' : ''}</div>
                     <div class="tr-sub">
                         <span class="src-badge ${bm.cls}">${bm.text}</span>
                         ${downloaded ? '<span class="offline-dot" title="Сохранено в офлайн-папке"></span>' : ''}
@@ -2615,6 +2697,7 @@ function renderSearchShell(loading = false) {
     const main = document.getElementById('main-content');
     const tabs = [
         ['all', 'Всё', ''],
+        ['uncensored', '🔓 Без цензуры', 'uncensored'],
         ['ym', 'Яндекс Музыка', 'ym'],
         ['sc', 'SoundCloud', 'sc'],
         ['tracks', 'YouTube Music', ''],
@@ -2636,8 +2719,8 @@ function renderSearchView() {
         renderSearchShell(false);
         document.getElementById('search-results-box').innerHTML = `
             <div class="empty-box">
-                <strong>Поиск: Яндекс Музыка, SoundCloud и YouTube Music</strong>
-                Введите название трека, артиста или вставьте прямую ссылку <b>soundcloud.com/...</b> — SoundCloud работает сразу без токена.
+                <strong>Поиск: ЯМ, Без цензуры (без VPN), SoundCloud и YouTube Music</strong>
+                Введите название трека, строчку из песни (например, «В мой траве 25 тгк» или «Люби меня как Троеточие») или переключитесь на вкладку <b>🔓 Без цензуры</b> — работает в РФ без VPN.
             </div>
         `;
         return;
@@ -2691,6 +2774,13 @@ function renderSearchResults() {
     const d = state.searchData;
     const tab = state.searchTab;
 
+    if (tab === 'uncensored') {
+        const list = d.free_tracks || [];
+        box.innerHTML = list.length
+            ? `<div class="section-head" style="margin-top:0;"><div><h2 class="section-title">Версии без цензуры (без VPN)</h2><div class="section-sub">Прямые MP3-зеркала + оригиналы ЯМ/SC · без clean и минусовок</div></div></div>${renderTrackListHtml(list, { listKey: 'search_uncensored' })}`
+            : '<div class="empty-box"><strong>Версии без цензуры не найдены</strong>Попробуйте сократить запрос до названия и исполнителя.</div>';
+        return;
+    }
     if (tab === 'ym') {
         if (d.error) { box.innerHTML = `<div class="empty-box"><strong>Яндекс Музыка</strong>${esc(d.error)}</div>`; return; }
         let html = '';
@@ -2733,13 +2823,13 @@ function renderSearchResults() {
         return;
     }
 
-    const combinedTracks = [...(d.ym_tracks || []), ...(d.sc_tracks || []), ...(d.tracks || [])];
+    const combinedTracks = [...(d.ym_tracks || []), ...(d.free_tracks || []), ...(d.sc_tracks || []), ...(d.tracks || [])];
     let html = '';
     if (d.artists?.length) {
         html += `<div class="section-head" style="margin-top:0;"><h2 class="section-title">Артисты</h2></div>${renderArtistCardsHtml(d.artists)}`;
     }
     if (combinedTracks.length) {
-        html += `<div class="section-head"><h2 class="section-title">Треки (ЯМ + SC + YTM)</h2></div>${renderTrackListHtml(combinedTracks)}`;
+        html += `<div class="section-head"><h2 class="section-title">Треки (ЯМ + Без VPN + SC + YTM)</h2><button class="btn-ghost" style="padding:6px 12px;font-size:12px;" onclick="setSearchTab('uncensored')">🔓 Без цензуры</button></div>${renderTrackListHtml(combinedTracks)}`;
     }
     if (d.albums?.length) {
         html += `<div class="section-head"><h2 class="section-title">Альбомы</h2></div>${renderAlbumCardsHtml(d.albums)}`;
@@ -3977,9 +4067,14 @@ window.riftHandleNativeCommand = function (cmd, value = null) {
     } else if (c === 'prev') {
         prevTrack();
     } else if (c === 'play') {
-        if (!audio.src) togglePlay();
-        else if (audio.paused) audio.play().catch(() => {});
+        resumeOrReconnectPlayback();
     } else if (c === 'pause') {
+        state.userPaused = true;
+        const _curT = getCurrentTrack();
+        if (_curT && audio.currentTime > 0) {
+            state.lastKnownTrackId = _curT.id;
+            state.lastKnownPos = audio.currentTime;
+        }
         if (audio && !audio.paused) audio.pause();
     } else if (c === 'like') {
         toggleCurrentLike();
@@ -4036,10 +4131,28 @@ async function toggleDesktopIsland() {
     }
 }
 
+window.riftOnAppResume = function () {
+    const t = getCurrentTrack();
+    try {
+        if (!state.userPaused && eqState.ctx && eqState.ctx.state === 'suspended') {
+            eqState.ctx.resume().catch(() => {});
+        }
+    } catch (e) {}
+    // Если экран включили и WebView самовольно уронил играющий поток (не пользовательская пауза) — восстанавливаем!
+    if (t && audio.src && !state.userPaused && audio.paused && !audio.ended) {
+        resumeOrReconnectPlayback();
+    }
+    pushPlayerStateToIsland(true);
+};
+
 document.addEventListener('visibilitychange', () => {
     document.body.classList.toggle('tab-hidden', document.hidden);
-    if (document.hidden) stopSmoothProgressLoop();
-    else if (!audio.paused && !isPerfMode()) startSmoothProgressLoop();
+    if (document.hidden) {
+        stopSmoothProgressLoop();
+    } else {
+        if (!audio.paused && !isPerfMode()) startSmoothProgressLoop();
+        window.riftOnAppResume();
+    }
 });
 
 audio.addEventListener('play', () => pushPlayerStateToIsland(true));
@@ -5326,6 +5439,7 @@ function runTrackMenuAction(action) {
     else if (action === 'add_pl') openAddToPlaylistModal(t);
     else if (action === 'offline') toggleTrackOffline(t);
     else if (action === 'wave_track') launchWaveByTrack(t);
+    else if (action === 'find_uncensored') findUncensoredForTrack(t);
     else if (action === 'go_artist') openArtistFromTrack(t.artist_id || '', t.artist);
     else if (action === 'go_album' && t.album_id) openAlbumView(t.album_id);
     else if (action === 'dislike') toggleDislikeTrack(t);
@@ -5397,6 +5511,10 @@ function openTrackMenuForTrack(ev, track, playlistId = null) {
             <span>${downloaded ? 'Удалить из офлайн-папки' : 'Скачать офлайн'}</span>
         </button>
         <div class="tm-sep"></div>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('find_uncensored')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+            <span>Найти без цензуры (без VPN)</span>
+        </button>
         <button type="button" class="tm-item" onclick="runTrackMenuAction('wave_track')">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
             <span>Волна по этому треку</span>
@@ -5588,4 +5706,23 @@ function openPlayerToolsMenu(ev) {
         sheet.style.left = '';
         sheet.style.top = '';
     }
+}
+
+
+function findUncensoredForTrack(track) {
+    if (!track) return;
+    const cleanTitle = String(track.title || '').replace(/\s*[\(\[]\s*(?:clean|censored|radio\s*edit|edited|без\s*мата|версия\s*без\s*мата)[^\)\]]*[\)\]]/ig, '').trim();
+    const primaryArt = String(track.artist || '').split(/,|&|feat\.|ft\./i)[0].trim();
+    const q = `${primaryArt} ${cleanTitle}`.trim() || cleanTitle || primaryArt;
+    if (!q) return;
+    closeYmStage();
+    closeFullscreenPlayer();
+    searchInput.value = q;
+    searchClear.classList.add('show');
+    state.searchQuery = q;
+    state.searchTab = 'uncensored';
+    state.view = 'search';
+    setActiveNav('search');
+    runSearch();
+    toast(`Ищем без цензуры: ${q}`);
 }

@@ -30,6 +30,7 @@ import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -56,6 +57,26 @@ class RiftPlaybackService : Service() {
 
         val serverPort = AtomicInteger(0)
         val serverError = AtomicReference<String?>(null)
+
+        @Volatile
+        private var serviceRef: WeakReference<RiftPlaybackService>? = null
+
+        fun updateNowPlayingDirect(
+            title: String,
+            artist: String,
+            album: String,
+            cover: String,
+            playing: Boolean,
+            liked: Boolean,
+            durationMs: Long,
+            positionMs: Long
+        ): Boolean {
+            val svc = serviceRef?.get() ?: return false
+            svc.mainHandler.post {
+                svc.applyNowPlayingUpdate(title, artist, album, cover, playing, liked, durationMs, positionMs)
+            }
+            return true
+        }
     }
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
@@ -78,8 +99,15 @@ class RiftPlaybackService : Service() {
 
     private var pausedByCallMode: Boolean = false
     private var noisyRegistered: Boolean = false
+    private var screenRegistered: Boolean = false
     private var modeListener: Any? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+
+    private val pauseWakeLockReleaseRunnable = Runnable {
+        if (!curPlaying) {
+            releaseWakeLock()
+        }
+    }
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -89,12 +117,28 @@ class RiftPlaybackService : Service() {
         }
     }
 
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val act = intent?.action ?: return
+            if (act == Intent.ACTION_SCREEN_ON || act == Intent.ACTION_USER_PRESENT) {
+                if (!mediaSession.isActive && (curPlaying || curTitle != "Rift")) {
+                    mediaSession.isActive = true
+                }
+                updateMediaSessionState()
+                refreshNotification()
+                MainActivity.onScreenWake()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        serviceRef = WeakReference(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
         initMediaSession()
         registerNoisyReceiver()
+        registerScreenReceiver()
         registerAudioDeviceCallback()
         registerCallModeListener()
         startForegroundSafe(buildNotification())
@@ -124,35 +168,16 @@ class RiftPlaybackService : Service() {
                     return START_NOT_STICKY
                 }
                 ACTION_UPDATE_META -> {
-                    curTitle = intent.getStringExtra("title") ?: curTitle
-                    curArtist = intent.getStringExtra("artist") ?: curArtist
-                    curAlbum = intent.getStringExtra("album") ?: ""
-                    val wasPlaying = curPlaying
-                    curPlaying = intent.getBooleanExtra("playing", false)
-                    curLiked = intent.getBooleanExtra("liked", curLiked)
-                    curDurationMs = intent.getLongExtra("duration_ms", 0L)
-                    curPositionMs = intent.getLongExtra("position_ms", 0L)
-                    val newCover = intent.getStringExtra("cover") ?: ""
-                    if (newCover != curCoverUrl) {
-                        curCoverUrl = newCover
-                        curArtwork = null
-                        if (newCover.startsWith("http://") || newCover.startsWith("https://") || newCover.startsWith("//") || newCover.startsWith("/")) {
-                            fetchCoverArtAsync(newCover)
-                        }
-                    }
-                    // Гарантируем, что MediaSession активна при воспроизведении (для Galaxy Buds 3 / AVRCP)
-                    if (curPlaying && !mediaSession.isActive) {
-                        mediaSession.isActive = true
-                    }
-                    // Не запрашиваем AudioFocus вручную (его уже держит WebView <audio>),
-                    // проверяем только активный звонок.
-                    if (curPlaying && !wasPlaying && isCallAudioMode()) {
-                        pausedByCallMode = true
-                        dispatchCommand("pause")
-                    }
-                    updateWakeLock(curPlaying)
-                    updateMediaSessionState()
-                    refreshNotification()
+                    applyNowPlayingUpdate(
+                        title = intent.getStringExtra("title") ?: curTitle,
+                        artist = intent.getStringExtra("artist") ?: curArtist,
+                        album = intent.getStringExtra("album") ?: "",
+                        newCover = intent.getStringExtra("cover") ?: "",
+                        playing = intent.getBooleanExtra("playing", false),
+                        liked = intent.getBooleanExtra("liked", curLiked),
+                        durationMs = intent.getLongExtra("duration_ms", 0L),
+                        positionMs = intent.getLongExtra("position_ms", 0L)
+                    )
                 }
                 else -> {
                     if (serverPort.get() <= 0) {
@@ -166,8 +191,77 @@ class RiftPlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun applyNowPlayingUpdate(
+        title: String,
+        artist: String,
+        album: String,
+        newCover: String,
+        playing: Boolean,
+        liked: Boolean,
+        durationMs: Long,
+        positionMs: Long
+    ) {
+        curTitle = title
+        curArtist = artist
+        curAlbum = album
+        val wasPlaying = curPlaying
+        curPlaying = playing
+        curLiked = liked
+        curDurationMs = durationMs
+        curPositionMs = positionMs
+        if (newCover != curCoverUrl) {
+            curCoverUrl = newCover
+            curArtwork = null
+            if (newCover.startsWith("http://") || newCover.startsWith("https://") || newCover.startsWith("//") || newCover.startsWith("/")) {
+                fetchCoverArtAsync(newCover)
+            }
+        }
+        // Держим MediaSession активной и при паузе, чтобы экран блокировки и наушники всегда отзывались мгновенно
+        if ((curPlaying || curTitle != "Rift") && !mediaSession.isActive) {
+            mediaSession.isActive = true
+        }
+        if (curPlaying && !wasPlaying && isCallAudioMode()) {
+            pausedByCallMode = true
+            dispatchCommand("pause")
+        }
+        updateWakeLock(curPlaying)
+        updateMediaSessionState()
+        refreshNotification()
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(screenReceiver, filter)
+            }
+            screenRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenRegistered) return
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (_: Exception) {
+        }
+        screenRegistered = false
+    }
+
     override fun onDestroy() {
+        if (serviceRef?.get() === this) {
+            serviceRef = null
+        }
+        mainHandler.removeCallbacks(pauseWakeLockReleaseRunnable)
         unregisterNoisyReceiver()
+        unregisterScreenReceiver()
         unregisterAudioDeviceCallback()
         unregisterCallModeListener()
         releaseWakeLock()
@@ -514,7 +608,7 @@ class RiftPlaybackService : Service() {
                 conn.connectTimeout = 5000
                 conn.readTimeout = 6000
                 conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.21")
+                conn.setRequestProperty("User-Agent", "RiftAndroid/8.2.22")
                 if (conn.responseCode == 200) {
                     conn.inputStream.use { stream ->
                         val bmp = BitmapFactory.decodeStream(stream)
@@ -532,6 +626,7 @@ class RiftPlaybackService : Service() {
     }
 
     private fun updateWakeLock(playing: Boolean) {
+        mainHandler.removeCallbacks(pauseWakeLockReleaseRunnable)
         if (playing) {
             if (wakeLock == null) {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -542,7 +637,9 @@ class RiftPlaybackService : Service() {
                 wakeLock?.acquire(4 * 60 * 60 * 1000L)
             }
         } else {
-            releaseWakeLock()
+            // 5-минутный буфер после паузы: Samsung One UI / Doze не заморозит WebView и сервер,
+            // пока пользователь ставит на паузу и снимает с паузы на экране блокировки!
+            mainHandler.postDelayed(pauseWakeLockReleaseRunnable, 5 * 60 * 1000L)
         }
     }
 

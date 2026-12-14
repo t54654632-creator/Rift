@@ -2,6 +2,7 @@ package com.rift.music
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -63,9 +64,29 @@ class MainActivity : AppCompatActivity() {
             act.runCommandInWebView(cmd, value)
             return true
         }
+
+        fun onScreenWake() {
+            val act = activeRef?.get() ?: return
+            if (act.isFinishing || act.isDestroyed) return
+            act.notifyWebViewWake()
+        }
     }
 
-    private lateinit var webView: WebView
+    private class KeepAliveWebView(context: Context) : WebView(context) {
+        @Volatile
+        var allowHide = false
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            if (allowHide || visibility == View.VISIBLE) {
+                super.onWindowVisibilityChanged(visibility)
+            } else {
+                // Держим аудио-конвейер Chromium WebView активным при блокировке/разблокировке экрана и паузе
+                super.onWindowVisibilityChanged(View.VISIBLE)
+            }
+        }
+    }
+
+    private lateinit var webView: KeepAliveWebView
     private lateinit var splashOverlay: LinearLayout
     private lateinit var splashStatus: TextView
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -118,7 +139,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        webView = WebView(this).apply {
+        webView = KeepAliveWebView(this).apply {
             setBackgroundColor(Color.BLACK)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -132,7 +153,7 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_NO_CACHE
-                userAgentString = "$userAgentString RiftAndroid/8.2.21"
+                userAgentString = "$userAgentString RiftAndroid/8.2.22"
             }
             addJavascriptInterface(RiftAndroidBridge(), "RiftAndroid")
             webViewClient = object : WebViewClient() {
@@ -291,6 +312,27 @@ class MainActivity : AppCompatActivity() {
         mainHandler.postDelayed({ pollServerReady() }, 180L)
     }
 
+    override fun onResume() {
+        super.onResume()
+        notifyWebViewWake()
+    }
+
+    fun notifyWebViewWake() {
+        mainHandler.post {
+            if (isFinishing || isDestroyed) return@post
+            try {
+                webView.resumeTimers()
+                if (pageReady) {
+                    webView.evaluateJavascript(
+                        "window.riftOnAppResume && window.riftOnAppResume();",
+                        null
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     override fun onDestroy() {
         pageReady = false
         if (activeRef?.get() === this) {
@@ -298,6 +340,7 @@ class MainActivity : AppCompatActivity() {
         }
         mainHandler.removeCallbacksAndMessages(null)
         try {
+            webView.allowHide = true
             webView.destroy()
         } catch (_: Exception) {
         }
@@ -309,18 +352,39 @@ class MainActivity : AppCompatActivity() {
         fun updateNowPlaying(jsonStr: String) {
             try {
                 val obj = JSONObject(jsonStr)
+                val title = obj.optString("title", "Rift")
+                val artist = obj.optString("artist", "")
+                val album = obj.optString("album", "")
+                val cover = obj.optString("cover", "")
+                val playing = obj.optBoolean("playing", false)
+                val liked = obj.optBoolean("liked", false)
+                val durationMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
+                val positionMs = (obj.optDouble("current_time", 0.0) * 1000.0).toLong()
+
+                // Прямое обновление в процессе — никогда не падает с BackgroundServiceStartNotAllowedException на Android 12-16!
+                if (RiftPlaybackService.updateNowPlayingDirect(
+                        title, artist, album, cover, playing, liked, durationMs, positionMs
+                    )
+                ) {
+                    return
+                }
+
                 val intent = Intent(this@MainActivity, RiftPlaybackService::class.java).apply {
                     action = RiftPlaybackService.ACTION_UPDATE_META
-                    putExtra("title", obj.optString("title", "Rift"))
-                    putExtra("artist", obj.optString("artist", ""))
-                    putExtra("album", obj.optString("album", ""))
-                    putExtra("cover", obj.optString("cover", ""))
-                    putExtra("playing", obj.optBoolean("playing", false))
-                    putExtra("liked", obj.optBoolean("liked", false))
-                    putExtra("duration_ms", (obj.optDouble("duration", 0.0) * 1000.0).toLong())
-                    putExtra("position_ms", (obj.optDouble("current_time", 0.0) * 1000.0).toLong())
+                    putExtra("title", title)
+                    putExtra("artist", artist)
+                    putExtra("album", album)
+                    putExtra("cover", cover)
+                    putExtra("playing", playing)
+                    putExtra("liked", liked)
+                    putExtra("duration_ms", durationMs)
+                    putExtra("position_ms", positionMs)
                 }
-                startService(intent)
+                try {
+                    startService(intent)
+                } catch (_: Exception) {
+                    ContextCompat.startForegroundService(this@MainActivity, intent)
+                }
             } catch (_: Exception) {
             }
         }
