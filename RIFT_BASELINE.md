@@ -1,22 +1,22 @@
-# Rift v8.2.23 — Актуальная база (Baseline) и сводка патчей v8.2.16–v8.2.23
+# Rift v8.2.24 — Актуальная база (Baseline) и сводка патчей v8.2.16–v8.2.24
 
-> **Правило работы с патчами:** начиная с **`v8.2.23`**, этот срез является единой точкой отсчёта (clean baseline).
-> Прошлые патчи (`v8.2.15` и ниже, а также промежуточные `v8.2.16`–`v8.2.19`) **не подтягивать и не накатывать повторно** — все их изменения уже объединены в текущем коде. Все следующие обновления строить строго поверх `v8.2.23`.
+> **Правило работы с патчами:** начиная с **`v8.2.24`**, этот срез является единой точкой отсчёта (clean baseline).
+> Прошлые патчи (`v8.2.15` и ниже, а также промежуточные `v8.2.16`–`v8.2.19`) **не подтягивать и не накатывать повторно** — все их изменения уже объединены в текущем коде. Все следующие обновления строить строго поверх `v8.2.24`.
 
 ---
 
 ## 1. Текущая версия и синхронизация билда
 
-* **Версия приложения (`config.py` → `APP_VERSION`):** `8.2.23`
-* **Android (`android/app/build.gradle.kts`):** `versionCode = 843`, `versionName = "8.2.23"`
-* **Android User-Agent (`MainActivity.kt`, `RiftPlaybackService.kt`):** `RiftAndroid/8.2.23`
+* **Версия приложения (`config.py` → `APP_VERSION`):** `8.2.24`
+* **Android (`android/app/build.gradle.kts`):** `versionCode = 844`, `versionName = "8.2.24"`
+* **Android User-Agent (`MainActivity.kt`, `RiftPlaybackService.kt`):** `RiftAndroid/8.2.24`
 * **Веб-шаблон (`web/templates/player.html`):** `v8.2.23`
 * **Стек:** Python (Flask + Waitress + SQLite + PyWebView/WebView2 на Windows), Android (Kotlin + WebView + Chaquopy Python 3.12 + MediaSession/ForegroundService), Vanilla JS/CSS.
 * **Источники:** Яндекс Музыка (320 кбит/с по токену), SoundCloud (без токена, 4-уровневый fallback), YouTube Music (без токена), локальная офлайн-папка (`offline_music/`).
 
 ---
 
-## 2. Объединённые патчи (`v8.2.16` → `v8.2.23`)
+## 2. Объединённые патчи (`v8.2.16` → `v8.2.24`)
 
 ### `v8.2.16` — Оптимизация CPU и RAM (Windows WebView2 + GPU-рендер)
 * **`rift_desktop.py`:**
@@ -74,7 +74,7 @@
   * Добавлены `openPlayerToolsMenu()`, `runPlayerToolAction()`, `getSleepTimerLabel()` и `updatePlayerToolsBadge()` для меню инструментов `⋮` (таймер сна переключается прямо внутри меню с живым счётчиком минут).
   * Добавлена безопасная проверка `?.` для скрытых кнопок `#btn-lyrics` / `#btn-queue`.
 
-### `v8.2.23` — Фикс паузы/включения экрана Android, поиск без цензуры (без VPN) и похожие исполнители
+### `v8.2.22` — Фикс паузы/включения экрана Android, поиск без цензуры (без VPN) и похожие исполнители
 * **Android (`MainActivity.kt`, `RiftPlaybackService.kt` + `web/static/js/player.js`):**
   * `KeepAliveWebView`: удерживает `View.VISIBLE` при блокировке/включении экрана, не давая Chromium WebView сбрасывать `<audio>`.
   * `RiftPlaybackService.updateNowPlayingDirect()`: прямое обновление сервиса внутри процесса без `BackgroundServiceStartNotAllowedException` на Android 12–16.
@@ -87,9 +87,28 @@
 * **Похожие исполнители у всех авторов (`rift.py`):**
   * Добавлен `_enrich_similar_artists()` — заполняет блок «Похожие исполнители» на страницах всех артистов (ЯМ, YTM, SoundCloud): нативный `related` YTM + `artists_brief_info().similar_artists` и волна артиста в ЯМ (работает без VPN) + соавторы (фиты) из треков артиста.
 
+### `v8.2.23` — Быстрая загрузка треков и снижение нагрузки на ЦП при старте/тексте
+* **Ускорение старта треков (`rift.py`, `web/static/js/player.js`):**
+  * Пул потоков Waitress увеличен с `6` до `16` — long-poll соединения Островка и фоновые запросы больше не ставят `/api/stream` в очередь.
+  * Добавлена дедупликация извлечения `extract:<tid>` в `_extract_stream_info_hq()`, tee-кэш для `Range: bytes=0-`, первый чанк `16 КБ`, `POST /api/prefetch/batch` с учётом Shuffle (`getUpcomingTracks`) и ранний прогрев URL по `onpointerdown`.
+  * В `playIndex()` запуск `audio.src`/`audio.play()` вынесен в самый верх до записи истории, расчёта цвета и статистики.
+* **Снижение нагрузки на ЦП (`player.js`, `player.css`, `rift_desktop.py`, `island.js`):**
+  * `syncKaraokeLyrics()` переведён на бинарный поиск и O(1)-обновление 3–4 строк из кэша DOM-узлов; `scrollChildToCenter()` использует `offsetTop` (0 layout thrashing).
+  * С `.ym-stage-lyrics-col` сняты `mask-image`, `text-shadow` и покадровая анимация `ymWordPop`; `backdrop-filter` облегчён до `8px`.
+  * В `loadLyricsDrawer()` добавлены debounce `260 мс` и `AbortController`, локальный пересчёт оценочных таймингов и параллельный поиск NetEase + Genius; `loadCurrentTrackStats()` отложен на `2.8с` и работает только при открытом `Stage`.
+  * В `rift_desktop.py` убран периодический `K32EmptyWorkingSet` каждые 75с (оставлен только при сворачивании), V8 heap поднят до `192 МБ`, прогресс Островка переведён на GPU `scaleX`.
+
+### `v8.2.24` — Мгновенный старт SoundCloud через Zapret (прямой progressive MP3 + потоковый HLS)
+* **Прямой резолвер SoundCloud API-v2 (`rift.py` → `_sc_direct_api_v2_stream`):**
+  * В `_extract_stream_info_hq()` для `sc_*` добавлено прямое извлечение через `api-v2.soundcloud.com` со свежим `client_id` и `track_authorization` без ожидания протухших токенов и отката на `yt-dlp`.
+  * Строгий приоритет формата: **прямой `progressive MP3` (1 HTTP-соединение вместо 50 кусков HLS)** → `HLS MP3` → `HLS AAC/Opus`; аналогичный приоритет применён в `_sc_ytdlp_stream_fallback()`.
+* **Потоковый старт HLS с 1-го сегмента (`api_stream`, `_download_hls_segment_fast`):**
+  * Если у трека SC доступен только HLS, `api_stream` больше не ждёт загрузки всех 30–85 кусков: звук стартует сразу после 1-го сегмента (~0.4–1с), остальные куски докачиваются скользящим окном из 4 потоков впереди и автоматически сохраняются в кэш для мгновенной перемотки и повтора.
+  * Таймаут одного сегмента снижен с `(10, 25)` до `(4, 7)` сек, манифеста — до `(4, 8)` сек.
+
 ---
 
-## 3. Хоткеи и управление (актуально для `v8.2.23`)
+## 3. Хоткеи и управление (актуально для `v8.2.24`)
 
 | Клавиша / жест | Действие |
 | :--- | :--- |
@@ -110,7 +129,7 @@
 
 ## 4. Состав архива baseline (`18` файлов)
 
-1. `RIFT_BASELINE.md` — этот файл (единая база состояния и патчей `v8.2.16`–`v8.2.23`)
+1. `RIFT_BASELINE.md` — этот файл (единая база состояния и патчей `v8.2.16`–`v8.2.24`)
 2. `.github/workflows/build.yml` — GitHub Actions сборка Windows EXE (PyInstaller + ZIP + Release)
 3. `config.py` — пути, лимиты кэша, `APP_VERSION`, атомарная запись JSON
 4. `rift.py` — Flask/Waitress API (ЯМ, SC, YTM, Wave, Lyrics, Offline, Wi-Fi sync, Stats, Durations)
@@ -121,7 +140,7 @@
 9. `web/static/css/player.css` — стили, темы (`OLED` / `Тёмная` / кастомная), пресеты (`Качество` / `Производительность`)
 10. `web/static/js/player.js` — вся клиентская логика, EQ Web Audio, караоке-синхронизация, меню `⋮`, хоткеи
 11. `web/static/js/island.js` — клиент мини-островка
-12. `android/app/build.gradle.kts` — Gradle + Chaquopy Python 3.12 (`versionCode = 843`)
+12. `android/app/build.gradle.kts` — Gradle + Chaquopy Python 3.12 (`versionCode = 844`)
 13. `android/app/src/main/python/android_entry.py` — запуск локального сервера Rift внутри Android
 14. `android/app/src/main/java/com/rift/music/MainActivity.kt` — WebView + JS Bridge + media keys
 15. `android/app/src/main/java/com/rift/music/RiftPlaybackService.kt` — Foreground Service + MediaSession (Galaxy Buds 3 / AVRCP)
@@ -131,9 +150,9 @@
 
 ---
 
-## 5. Чеклист при выпуске следующего патча (`v8.2.24+`)
+## 5. Чеклист при выпуске следующего патча (`v8.2.25+`)
 
-1. Работать **только от текущего кода `v8.2.23`** (не откатывать и не накладывать старые архивы).
+1. Работать **только от текущего кода `v8.2.24`** (не откатывать и не накладывать старые архивы).
 2. Поднять версию синхронно в 5 файлах:
    * `config.py` (`APP_VERSION`)
    * `web/templates/player.html` (`.brand-tag`)
@@ -144,5 +163,5 @@
 4. Проверить синтаксис Python (`ast.parse`), баланс скобок CSS и валидацию JS.
 5. Запушить и собрать релиз:
    ```powershell
-   git add .; git commit -m "Rift v8.2.23: faster track loading + low-CPU lyrics stage & desktop"; git push origin main; git tag -f v8.2.23; git push -f origin v8.2.23
+   git add .; git commit -m "Rift v8.2.24: instant SoundCloud start (direct progressive MP3 + streaming HLS)"; git push origin main; git tag -f v8.2.24; git push -f origin v8.2.24
    ```

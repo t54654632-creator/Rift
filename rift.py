@@ -596,14 +596,14 @@ def fetch_hls_manifest_and_segments(
     if "User-Agent" not in req_headers:
         req_headers["User-Agent"] = HTTP_SESSION.headers["User-Agent"]
 
-    r = HTTP_SESSION.get(meta["url"], headers=req_headers, timeout=(10, 20))
+    r = HTTP_SESSION.get(meta["url"], headers=req_headers, timeout=(4, 8))
     if r.status_code in (403, 410) and not force_refresh:
         cache_delete(_stream_cache, track_id)
-        meta = extract_stream_info(track_id, force_refresh=True, source_url=source_url)
+        meta = _extract_stream_info_hq(track_id, force_refresh=True, source_url=source_url)
         req_headers = dict(meta.get("headers") or {})
         if "User-Agent" not in req_headers:
             req_headers["User-Agent"] = HTTP_SESSION.headers["User-Agent"]
-        r = HTTP_SESSION.get(meta["url"], headers=req_headers, timeout=(10, 20))
+        r = HTTP_SESSION.get(meta["url"], headers=req_headers, timeout=(4, 8))
 
     if r.status_code >= 400:
         raise RuntimeError(f"HLS-источник вернул HTTP {r.status_code}")
@@ -612,6 +612,22 @@ def fetch_hls_manifest_and_segments(
     if not segments:
         raise RuntimeError("HLS-манифест не содержит аудиосегментов")
     return meta, init_url, segments
+
+
+def _download_hls_segment_fast(url: str, seg_headers: dict) -> tuple[bytes, str]:
+    """Быстрая загрузка одного HLS-сегмента с коротким таймаутом (4с/7с), чтобы 1 битый кусок не вешал трек на 25с."""
+    last_err = None
+    for attempt in range(2):
+        try:
+            resp = HTTP_SESSION.get(url, headers=seg_headers, timeout=(4, 7))
+            if resp.status_code < 400:
+                return resp.content, resp.headers.get("Content-Type", "")
+            last_err = f"HTTP {resp.status_code}"
+        except Exception as exc:
+            last_err = str(exc)
+        if attempt == 0:
+            time.sleep(0.15)
+    raise RuntimeError(str(last_err or "segment error"))
 
 
 def assemble_hls_audio(
@@ -624,18 +640,8 @@ def assemble_hls_audio(
 
     def _download(idx_url: tuple[int, str]) -> tuple[int, bytes, str]:
         idx, u = idx_url
-        last_err = None
-        for attempt in range(2):
-            try:
-                resp = HTTP_SESSION.get(u, headers=seg_headers, timeout=(10, 25))
-                if resp.status_code < 400:
-                    return idx, resp.content, resp.headers.get("Content-Type", "")
-                last_err = f"HTTP {resp.status_code}"
-            except Exception as exc:
-                last_err = str(exc)
-            if attempt == 0:
-                time.sleep(0.25)
-        raise RuntimeError(f"Сегмент {idx}: {last_err}")
+        data, ct = _download_hls_segment_fast(u, seg_headers)
+        return idx, data, ct
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         for idx, content, ct in pool.map(_download, enumerate(urls)):
@@ -2375,8 +2381,121 @@ def _sc_search_artists_resilient(query: str, limit: int = 10) -> list[dict]:
     return []
 
 
+def _sc_direct_api_v2_stream(track_id: str, source_url: str = "") -> dict | None:
+    """Быстрое извлечение потока SoundCloud через api-v2 с приоритетом прямого progressive MP3 (1 запрос вместо 50 кусков HLS)."""
+    raw_id = str(track_id or "").strip()
+    if raw_id.startswith("sc_"):
+        raw_id = raw_id[3:]
+    wurl = str(source_url or "").strip()
+    if not wurl and not raw_id.isdigit():
+        try:
+            with get_db() as conn:
+                row = conn.execute("SELECT webpage_url FROM tracks WHERE id = ?", (track_id,)).fetchone()
+                if row and row["webpage_url"]:
+                    wurl = str(row["webpage_url"]).strip()
+        except Exception:
+            pass
+
+    for attempt in range(2):
+        cid = _sc_get_fresh_client_id(force=(attempt > 0))
+        if not cid:
+            return None
+        try:
+            if raw_id.isdigit():
+                rt = HTTP_SESSION.get(
+                    f"https://api-v2.soundcloud.com/tracks/{raw_id}",
+                    params={"client_id": cid},
+                    headers=_SC_UA_HEADERS,
+                    timeout=(3.5, 6),
+                )
+            elif wurl:
+                rt = HTTP_SESSION.get(
+                    "https://api-v2.soundcloud.com/resolve",
+                    params={"url": wurl, "client_id": cid},
+                    headers=_SC_UA_HEADERS,
+                    timeout=(3.5, 6),
+                )
+            else:
+                return None
+
+            if rt.status_code in (401, 403):
+                with _sc_cid_lock:
+                    _sc_cid_cache["id"] = ""
+                    _sc_cid_cache["exp"] = 0.0
+                continue
+            if rt.status_code != 200:
+                return None
+
+            obj = rt.json() or {}
+            if not isinstance(obj, dict):
+                return None
+            transcodings = ((obj.get("media") or {}).get("transcodings") or [])
+            if not isinstance(transcodings, list) or not transcodings:
+                return None
+            track_auth = str(obj.get("track_authorization") or "").strip()
+
+            def _tc_rank(tc: dict) -> tuple:
+                fmt = tc.get("format") if isinstance(tc.get("format"), dict) else {}
+                proto = str(fmt.get("protocol") or "").lower()
+                mime = str(fmt.get("mime_type") or "").lower()
+                snipped = bool(tc.get("snipped"))
+                is_prog = 1 if proto == "progressive" else 0
+                is_mp3 = 1 if ("mpeg" in mime or "mp3" in mime) else 0
+                is_aac = 1 if ("mp4" in mime or "aac" in mime) else 0
+                is_hq = 1 if str(tc.get("quality") or "").lower() == "hq" else 0
+                # Приоритет: 1) полная версия (не 30с превью), 2) прямой progressive MP3 (мгновенный старт!),
+                # 3) HLS MP3 (мгновенный потоковый старт с 1-го куска), 4) HQ / AAC / Opus
+                return (0 if snipped else 1, is_prog, is_mp3, is_hq, is_aac)
+
+            valid_tcs = [t for t in transcodings if isinstance(t, dict) and t.get("url")]
+            valid_tcs.sort(key=_tc_rank, reverse=True)
+
+            for tc in valid_tcs:
+                t_url = str(tc["url"]).strip()
+                fmt = tc.get("format") if isinstance(tc.get("format"), dict) else {}
+                proto = str(fmt.get("protocol") or "").lower()
+                mime = str(fmt.get("mime_type") or "").lower()
+                params = {"client_id": cid}
+                if track_auth:
+                    params["track_authorization"] = track_auth
+                rs = HTTP_SESSION.get(t_url, params=params, headers=_SC_UA_HEADERS, timeout=(3.5, 6))
+                if rs.status_code in (401, 403):
+                    with _sc_cid_lock:
+                        _sc_cid_cache["id"] = ""
+                        _sc_cid_cache["exp"] = 0.0
+                    break
+                if rs.status_code != 200:
+                    continue
+                cdn_url = str((rs.json() or {}).get("url") or "").strip()
+                if not cdn_url:
+                    continue
+                is_hls = (proto != "progressive") and (("hls" in proto) or (".m3u8" in cdn_url.lower()))
+                if "mpeg" in mime or "mp3" in mime:
+                    ext, ctype = "mp3", "audio/mpeg"
+                elif "mp4" in mime or "aac" in mime:
+                    ext, ctype = "m4a", "audio/mp4"
+                elif "ogg" in mime or "opus" in mime:
+                    ext, ctype = "opus", "audio/ogg"
+                else:
+                    ext, ctype = "mp3", "audio/mpeg"
+                meta = {
+                    "url": cdn_url,
+                    "headers": {"User-Agent": _SC_UA_HEADERS["User-Agent"]},
+                    "ext": ext,
+                    "content_type": ctype,
+                    "is_hls": is_hls,
+                    "sc_proto": proto,
+                }
+                cache_set(_stream_cache, track_id, meta, STREAM_CACHE_TTL)
+                return meta
+        except Exception as exc:
+            log.debug("SC direct api-v2 stream (%s) error: %s", track_id, exc)
+            break
+    return None
+
+
 def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "") -> dict | None:
-    """Резервное извлечение аудиопотока SoundCloud через yt-dlp, если client_id в providers.soundcloud протух."""
+    """Резервное извлечение аудиопотока SoundCloud через yt-dlp, если api-v2 недоступен."""
     url = str(source_url or "").strip()
     if not url:
         try:
@@ -2396,7 +2515,7 @@ def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "") -> dict | Non
             "no_warnings": True,
             "format": "bestaudio/best",
             "skip_download": True,
-            "socket_timeout": 12,
+            "socket_timeout": 8,
         }
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False) or {}
@@ -2405,9 +2524,10 @@ def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "") -> dict | Non
             abr = float(f.get("abr") or f.get("tbr") or 0.0)
             proto = str(f.get("protocol") or "").lower()
             is_direct = 1 if proto in ("http", "https") else 0
-            ext_w = 2 if str(f.get("ext") or "").lower() in ("mp3", "m4a", "aac") else (1 if str(f.get("ext") or "").lower() == "opus" else 0)
-            # Всегда выбираем максимальный битрейт (если битрейт >= 128k — предпочитаем прямой поток)
-            return (1 if abr >= 128 else 0, abr, is_direct, ext_w)
+            ext_low = str(f.get("ext") or "").lower()
+            ext_w = 2 if ext_low == "mp3" else (1 if ext_low in ("m4a", "aac", "opus") else 0)
+            # Прямой progressive MP3 (>=96k) ВСЕГДА выше HLS-нарезки — 1 запрос через Zapret вместо 50!
+            return (1 if (is_direct and abr >= 96) else 0, is_direct, 1 if abr >= 128 else 0, abr, ext_w)
         chosen = max(fmts, key=_sc_fmt_rank) if fmts else (info if info.get("url") else None)
         if not chosen or not chosen.get("url"):
             return None
@@ -5369,6 +5489,11 @@ def _extract_stream_info_hq(
                 except Exception as exc:
                     log.debug("YM HQ direct stream fallback (%s): %s", tid, exc)
 
+        if tid.startswith("sc_"):
+            sc_meta = _sc_direct_api_v2_stream(tid, source_url=source_url)
+            if sc_meta is not None:
+                return sc_meta
+
         kwargs = {"force_refresh": force_refresh, "source_url": source_url}
         if exclude_profiles is not None:
             kwargs["exclude_profiles"] = exclude_profiles
@@ -5520,45 +5645,80 @@ def api_stream(track_id: str):
             return serve_bytes_with_range(cached_dz[0], cached_dz[1], range_header)
 
     if meta.get("is_hls"):
-        lock = get_hls_track_lock(track_id)
         try:
-            with lock:
-                if not force_refresh:
-                    cached_hls = hls_cache_get(track_id)
+            rng_hls = (range_header or "").strip().lower()
+            is_hls_from_zero = (not rng_hls) or (rng_hls == "bytes=0-")
+
+            meta, init_url, segments = fetch_hls_manifest_and_segments(
+                track_id, meta, force_refresh, source_url
+            )
+
+            # Если пользователь мотает в середину ещё не закэшированного трека — собираем целиком для 206 Range
+            if not is_hls_from_zero and len(segments) <= 85:
+                lock = get_hls_track_lock(track_id)
+                with lock:
+                    cached_hls = hls_cache_get(track_id) if not force_refresh else None
                     if cached_hls is not None:
                         return serve_bytes_with_range(cached_hls[0], cached_hls[1], range_header)
-
-                meta, init_url, segments = fetch_hls_manifest_and_segments(
-                    track_id, meta, force_refresh, source_url
-                )
-
-                # Обычные треки (до ~14 минут) собираем параллельно за 0.5–1.5 сек,
-                # чтобы Firefox/Chrome получили нативный audio/mpeg с мгновенной перемоткой (206).
-                if len(segments) <= 85:
                     audio_bytes, ctype = assemble_hls_audio(track_id, meta, init_url, segments)
                     return serve_bytes_with_range(audio_bytes, ctype, range_header)
 
-            # Очень длинные миксы/подкасты (> 85 сегментов) отдаём потоково без нагрузки на ОЗУ
-            ctype = guess_hls_audio_mime(meta.get("ext", ""), segments[0], "")
+            # Потоковый старт с 1-го сегмента (~0.4–1с!) + скользящее окно 4 параллельных загрузок впереди
+            # + автосохранение полной песни в кэш для мгновенной перемотки и повтора!
             all_urls = ([init_url] if init_url else []) + segments
             seg_headers = {"User-Agent": HTTP_SESSION.headers["User-Agent"]}
+            first_bytes, first_ct = _download_hls_segment_fast(all_urls[0], seg_headers)
+            ctype = guess_hls_audio_mime(meta.get("ext", ""), segments[0], first_ct)
+            can_cache_hls = len(all_urls) <= 95
 
-            def generate_hls():
-                for seg_url in all_urls:
-                    try:
-                        with HTTP_SESSION.get(
-                            seg_url, headers=seg_headers, stream=True, timeout=(10, 25)
-                        ) as sr:
-                            if sr.status_code >= 400:
-                                break
-                            for ch in sr.iter_content(chunk_size=131072):
-                                if ch:
-                                    yield ch
-                    except Exception:
-                        break
+            def generate_hls_fast():
+                tee_buf = bytearray(first_bytes) if can_cache_hls else None
+                completed = False
+                yield first_bytes
+                rest_urls = all_urls[1:]
+                if not rest_urls:
+                    if tee_buf:
+                        hls_cache_set(track_id, bytes(tee_buf), ctype)
+                    return
+
+                window = 4
+                pool = ThreadPoolExecutor(max_workers=window)
+                try:
+                    in_flight: deque = deque()
+                    next_idx = 0
+                    while next_idx < len(rest_urls) and len(in_flight) < window:
+                        in_flight.append(pool.submit(_download_hls_segment_fast, rest_urls[next_idx], seg_headers))
+                        next_idx += 1
+
+                    while in_flight:
+                        fut = in_flight.popleft()
+                        if next_idx < len(rest_urls):
+                            in_flight.append(pool.submit(_download_hls_segment_fast, rest_urls[next_idx], seg_headers))
+                            next_idx += 1
+                        seg_data, _seg_ct = fut.result(timeout=18)
+                        if not seg_data:
+                            continue
+                        if tee_buf is not None:
+                            if len(tee_buf) + len(seg_data) <= config.HLS_AUDIO_MAX_BYTES:
+                                tee_buf.extend(seg_data)
+                            else:
+                                tee_buf = None
+                        yield seg_data
+                    completed = True
+                except GeneratorExit:
+                    pass
+                except Exception as exc:
+                    log.debug("HLS fast stream interrupted (%s): %s", track_id, exc)
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    if completed and tee_buf:
+                        hls_cache_set(track_id, bytes(tee_buf), ctype)
+                        tee_buf.clear()
+                    elif tee_buf is not None:
+                        tee_buf.clear()
 
             return Response(
-                stream_with_context(generate_hls()),
+                stream_with_context(generate_hls_fast()),
                 status=200,
                 headers={"Content-Type": ctype, "Cache-Control": "no-store"},
             )
