@@ -36,7 +36,7 @@
             </div>
             <div>
                 <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
-                <div class="brand-tag">v8.2.24</div>
+                <div class="brand-tag">v8.2.25</div>
             </div>
         </div>
 
@@ -57,14 +57,6 @@
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="M9.5 14.5L12 17l2.5-2.5"/></svg>
                 <span>Офлайн</span>
                 <span class="nav-count-badge" id="nav-offline-cnt" style="display:none;">0</span>
-            </button>
-            <button class="nav-item ym-item" onclick="openWaveTunerModal()">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
-                Настроить волну
-            </button>
-            <button class="nav-item" id="nav-wifi-sync" onclick="openWifiSyncModal()">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
-                Wi-Fi аккаунт
             </button>
         </nav>
 
@@ -100,8 +92,8 @@
             </div>
             <div class="sidebar-playlists" id="sidebar-playlists"></div>
             <div class="sidebar-footer">
-                <button class="mini-action-btn" onclick="exportLibrary()">Экспорт JSON</button>
-                <button class="mini-action-btn" onclick="document.getElementById('import-file').click()">Импорт JSON</button>
+                <button class="mini-action-btn" id="nav-wifi-sync" onclick="openWifiSyncModal()" title="Wi-Fi синхронизация и импорт">Wi-Fi / Бэкап</button>
+                <button class="mini-action-btn" onclick="openWaveTunerModal()" title="Настроить Мою волну">Волна</button>
                 <input type="file" id="import-file" accept=".json,application/json" style="display:none" onchange="importLibraryFile(event)">
             </div>
         </div>
@@ -119,23 +111,12 @@
                 <button class="btn-ghost island-on" id="btn-island-toggle" style="padding:7px 10px;font-size:12px;" onclick="toggleDesktopIsland()" title="Включить / скрыть Островок наверху экрана">
                     <span>Островок</span>
                 </button>
-                <div class="theme-switch" id="theme-switch" role="radiogroup" aria-label="Выбор темы">
-                    <button type="button" class="theme-sw-opt active" id="theme-opt-oled" onclick="applyTheme('oled', true)" title="OLED — глубокий чёрный с неоновыми акцентами">OLED</button>
-                    <button type="button" class="theme-sw-opt" id="theme-opt-dark" onclick="applyTheme('dark', true)" title="Тёмная — очень тёмный минимализм">Тёмная</button>
-                </div>
-                <button class="btn-ghost" style="padding:7px 10px;font-size:12px;" onclick="openEqModal()" title="10-полосный эквалайзер (E)">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
-                    <span>EQ</span>
-                </button>
-                <button class="btn-ghost" style="padding:8px 12px;" onclick="openSettingsModal()" title="Токены и настройки источников">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                </button>
-                <button class="btn-ghost" style="padding:7px 11px;font-size:12px;" onclick="openWaveTunerModal()" title="Настроить Мою волну (Незнакомое, Любимое, Бодрое, по песне/артисту)">
-                    <span>Волна</span>
-                </button>
                 <button class="wave-pill-btn" id="topbar-wave-btn" onclick="launchSmartWave()" title="Запустить Мою волну с выбранными настройками">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
                     <span id="topbar-wave-label">Моя волна</span>
+                </button>
+                <button class="btn-ghost" style="padding:8px 11px;" onclick="openSettingsModal()" title="Настройки: качество звука, тема, токены, сеть">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
                 <div class="win-controls" id="win-controls">
                     <button class="win-btn" onclick="desktopWinAction('minimize')" title="Свернуть">
@@ -391,12 +372,7 @@
             <button class="btn-ghost" style="padding:7px 10px;font-size:12px;" onclick="promptManualLyricsSearch()" title="Найти текст песни в интернете (ЯМ, LRCLIB, NetEase, Genius, YTM)">
                 🔍 Текст
             </button>
-            <button class="btn-ghost" style="padding:7px 11px;font-size:12px;color:var(--ym-accent);border-color:rgba(255,204,0,0.35);" onclick="launchWaveByCurrentTrack()" title="Запустить Мою волну по этому треку">
-                🌊 По треку
-            </button>
-            <button class="btn-ghost" style="padding:7px 11px;font-size:12px;color:var(--ym-accent);border-color:rgba(255,204,0,0.35);" onclick="launchWaveByCurrentArtist()" title="Запустить Мою волну по этому исполнителю">
-                🎤 По артисту
-            </button>
+
             <button class="btn-ghost" id="btn-reveal-mode" style="padding:7px 11px;font-size:12px;" onclick="toggleLyricRevealMode()" title="Строки появляются точно в момент произнесения">
                 В такт: ВКЛ
             </button>
@@ -499,118 +475,192 @@
     </div>
 </div>
 
-<!-- IN-APP SETTINGS MODAL (YM + SOUNDCLOUD + YTM + DISCORD RPC) -->
+<!-- IN-APP SETTINGS MODAL (CLEAN 4-TAB MENU: SOUND, LOOK, SOURCES, NETWORK) -->
 <div class="modal-bg" id="modal-settings" onclick="if(event.target===this) closeModal('modal-settings')">
-    <div class="modal-box" style="max-width:480px;">
-        <div class="modal-title">Настройки Rift</div>
-
-        <div class="preset-settings-block">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-                <span style="font-size:12.5px;font-weight:800;color:var(--text);">Режим графики и анимаций</span>
-                <span id="set-preset-badge" style="font-size:11px;font-weight:700;color:var(--accent);">✨ Качество</span>
-            </div>
-            <div class="preset-grid" role="radiogroup" aria-label="Пресет производительности и качества">
-                <button type="button" class="preset-card" id="preset-card-performance" onclick="applyPerformancePreset('performance', true)">
-                    <div class="preset-card-head">
-                        <span class="preset-icon">⚡</span>
-                        <span class="preset-name">Производительность</span>
-                        <span class="preset-check" id="preset-check-performance">✓</span>
-                    </div>
-                    <div class="preset-desc">Плоский интерфейс без blur и теней, быстрые переходы, минимум нагрузки на CPU/GPU и батарею.</div>
-                </button>
-                <button type="button" class="preset-card active" id="preset-card-quality" onclick="applyPerformancePreset('quality', true)">
-                    <div class="preset-card-head">
-                        <span class="preset-icon">✨</span>
-                        <span class="preset-name">Качество</span>
-                        <span class="preset-check" id="preset-check-quality">✓</span>
-                    </div>
-                    <div class="preset-desc">Плавные 60 FPS анимации, размытое стекло (blur), адаптивный цвет обложки и предзагрузка треков.</div>
-                </button>
-            </div>
-            <div class="preset-warn-note">
-                ⚠ Применяется сразу и сохраняется автоматически. На слабых ПК или телефонах режим «Качество» может повышать расход батареи — при просадках FPS переключи на «Производительность».
-            </div>
-        </div>
-        <div style="font-size:12.5px;color:var(--text-sub);margin-bottom:12px;line-height:1.48;">
-            <b>SoundCloud</b> и <b>YouTube Music</b> работают сразу без токенов.<br>
-            Токен <b>Яндекс Музыки</b> открывает 320 кбит/с, Мою волну, чарт и любимые:
-        </div>
-        <label style="font-size:12px;font-weight:700;color:var(--ym-accent);display:block;margin-bottom:5px;">Яндекс Музыка Token <span id="set-ym-st" style="color:var(--text-muted);"></span></label>
-        <input id="set-ym-input" class="modal-input" type="password" placeholder="Вставьте токен ЯМ (или полную ссылку с access_token=...)">
-
-        <div class="discord-rpc-settings-block" style="border-top:1px solid var(--border);margin:14px 0 12px;padding-top:14px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
-                <div>
-                    <div style="font-size:13.5px;font-weight:800;color:var(--text);">Discord Rich Presence (Live)</div>
-                    <div id="set-rpc-st" style="font-size:11.5px;color:var(--text-sub);margin-top:2px;">Выключено</div>
-                </div>
-                <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;cursor:pointer;">
-                    <input id="set-rpc-enabled" type="checkbox" style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer;">
-                    <span>Вкл</span>
-                </label>
-            </div>
-            <div style="font-size:11.5px;color:var(--text-sub);margin-bottom:8px;line-height:1.45;">
-                Показывает в реальном времени трек, артиста, обложку и полоску времени (как Spotify).<br>
-                Создай приложение <b>Rift</b> на <code>discord.com/developers/applications</code> и скопируй <b>Application ID</b>:
-            </div>
-            <input id="set-rpc-cid" class="modal-input" type="text" placeholder="Discord Application ID (например: 1312345678901234567)" style="margin-bottom:8px;">
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
-                <span style="font-size:11.5px;color:var(--text-sub);white-space:nowrap;">Заголовок статуса:</span>
-                <select id="set-rpc-mode" class="modal-input" style="margin-bottom:0;padding:7px 10px;font-size:12.5px;background:#101018;color:var(--text);cursor:pointer;">
-                    <option value="app">Слушает Rift</option>
-                    <option value="artist">Слушает &lt;Исполнитель&gt;</option>
-                    <option value="track">Слушает &lt;Название трека&gt;</option>
-                </select>
-            </div>
-        </div>
-
-        <div class="custom-theme-settings-block" style="border-top:1px solid var(--border);margin:14px 0 12px;padding-top:14px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
-                <div style="font-size:13.5px;font-weight:800;color:var(--text);">Своя тема оформления</div>
-                <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;cursor:pointer;">
-                    <input id="ct-enabled" type="checkbox" onchange="previewCustomThemeFromInputs()" style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer;">
-                    <span>Вкл</span>
-                </label>
-            </div>
-            <div class="ct-color-grid">
-                <label class="ct-color-item"><span>Акцент</span><input type="color" id="ct-accent" value="#1ed760" oninput="previewCustomThemeFromInputs()"></label>
-                <label class="ct-color-item"><span>Фон</span><input type="color" id="ct-bg" value="#0a0a0d" oninput="previewCustomThemeFromInputs()"></label>
-                <label class="ct-color-item"><span>Меню</span><input type="color" id="ct-sidebar" value="#0d0d12" oninput="previewCustomThemeFromInputs()"></label>
-                <label class="ct-color-item"><span>Карточки</span><input type="color" id="ct-card" value="#14141a" oninput="previewCustomThemeFromInputs()"></label>
-                <label class="ct-color-item"><span>Текст</span><input type="color" id="ct-text" value="#f5f7fa" oninput="previewCustomThemeFromInputs()"></label>
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;margin-top:8px;margin-bottom:6px;">
-                <input id="ct-bg-image" class="modal-input" type="text" placeholder="Ссылка на фон (https://...) или загрузи файл →" oninput="previewCustomThemeFromInputs()" style="margin-bottom:0;flex:1;">
-                <button type="button" class="btn-ghost" style="padding:8px 11px;font-size:12px;white-space:nowrap;" onclick="document.getElementById('ct-bg-file').click()" title="Загрузить фоновую картинку с устройства">🖼 Файл</button>
-                <input type="file" id="ct-bg-file" accept="image/*" style="display:none" onchange="uploadCustomWallpaperFile(event)">
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-sub);margin-bottom:6px;">
-                <span style="white-space:nowrap;">Яркость фона: <b id="ct-bg-op-val">35%</b></span>
-                <input id="ct-bg-opacity" type="range" min="0.1" max="0.8" step="0.05" value="0.35" style="flex:1;accent-color:var(--accent);" oninput="previewCustomThemeFromInputs()">
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
-                <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="saveCustomTheme()">Сохранить тему</button>
-                <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="copyCustomThemeCode()">Скопировать код</button>
-                <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="importCustomThemeCode()">Вставить код</button>
-                <button type="button" class="btn-ghost" style="padding:6px 10px;font-size:11.5px;" onclick="resetCustomTheme()">Сброс</button>
-            </div>
-        </div>
-
-        <div class="wifi-quick-settings-block" style="border-top:1px solid var(--border);margin:12px 0;padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+    <div class="modal-box settings-modal-box">
+        <div class="eq-top-row" style="margin-bottom:10px;">
             <div>
-                <div style="font-size:13px;font-weight:800;color:var(--text);">Wi-Fi аккаунт и перекачка</div>
-                <div style="font-size:11.5px;color:var(--text-sub);">Свяжи ПК и телефон по 6-значному коду</div>
+                <div class="modal-title" style="margin-bottom:2px;">Настройки Rift</div>
+                <div style="font-size:11.5px;color:var(--text-sub);">Звук, внешний вид, источники и сеть</div>
             </div>
-            <button type="button" class="btn-ghost" style="padding:7px 12px;font-size:12px;" onclick="closeModal('modal-settings'); openWifiSyncModal();">Открыть</button>
+            <button class="ctrl-btn" onclick="closeModal('modal-settings')" aria-label="Закрыть">✕</button>
         </div>
 
-        <div id="pc-python-notice" class="pc-python-notice">
-            <b>Для ПК-версии:</b> если запускаешь Rift из исходников на Windows, нужен <b>Python не ниже 3.14</b> — на более старых версиях приложение на ПК не работает.
+        <div class="settings-tabs" role="tablist">
+            <button type="button" class="stab-btn active" id="stab-sound" onclick="switchSettingsTab('sound')">Звук</button>
+            <button type="button" class="stab-btn" id="stab-look" onclick="switchSettingsTab('look')">Вид</button>
+            <button type="button" class="stab-btn" id="stab-sources" onclick="switchSettingsTab('sources')">Источники</button>
+            <button type="button" class="stab-btn" id="stab-net" onclick="switchSettingsTab('net')">Сеть</button>
         </div>
 
-        <div class="modal-actions">
+        <!-- TAB 1: ЗВУК -->
+        <div class="settings-pane" id="spane-sound">
+            <div class="set-card">
+                <div class="set-card-head">
+                    <span class="set-card-title">Качество потока</span>
+                    <span class="set-card-badge" id="set-quality-badge">Авто</span>
+                </div>
+                <div class="quality-seg" role="radiogroup" aria-label="Качество аудиопотока">
+                    <button type="button" class="q-seg-btn active" id="qopt-auto" onclick="applyAudioQuality('auto', true)">Авто</button>
+                    <button type="button" class="q-seg-btn" id="qopt-128" onclick="applyAudioQuality('128', true)">128k</button>
+                    <button type="button" class="q-seg-btn" id="qopt-192" onclick="applyAudioQuality('192', true)">192k</button>
+                    <button type="button" class="q-seg-btn" id="qopt-320" onclick="applyAudioQuality('320', true)">320k</button>
+                </div>
+                <div class="set-hint">
+                    <b>128–192 кбит/с</b> стабильнее на мобильной сети 4G+ и VPN. <b>320k / Авто</b> — максимальный доступный битрейт.
+                </div>
+            </div>
+
+            <div class="set-row-action">
+                <div>
+                    <div class="set-row-title">10-полосный эквалайзер (EQ)</div>
+                    <div class="set-row-sub">Бас, вокал и пресеты в реальном времени</div>
+                </div>
+                <button type="button" class="btn-ghost" style="padding:7px 12px;font-size:12px;" onclick="closeModal('modal-settings'); openEqModal();">Открыть</button>
+            </div>
+
+            <div class="set-row-action">
+                <div>
+                    <div class="set-row-title">Настройка Моей волны</div>
+                    <div class="set-row-sub">Характер, настроение, язык и станция</div>
+                </div>
+                <button type="button" class="btn-ghost" style="padding:7px 12px;font-size:12px;" onclick="closeModal('modal-settings'); openWaveTunerModal();">Настроить</button>
+            </div>
+        </div>
+
+        <!-- TAB 2: ВИД -->
+        <div class="settings-pane" id="spane-look" style="display:none;">
+            <div class="set-card">
+                <div class="set-card-head">
+                    <span class="set-card-title">Тема интерфейса</span>
+                </div>
+                <div class="theme-switch settings-theme-sw" id="theme-switch" role="radiogroup" aria-label="Выбор темы">
+                    <button type="button" class="theme-sw-opt active" id="theme-opt-oled" onclick="applyTheme('oled', true)">OLED</button>
+                    <button type="button" class="theme-sw-opt" id="theme-opt-dark" onclick="applyTheme('dark', true)">Тёмная</button>
+                </div>
+            </div>
+
+            <div class="preset-settings-block" style="margin-bottom:10px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                    <span style="font-size:12.5px;font-weight:800;color:var(--text);">Графика и анимации</span>
+                    <span id="set-preset-badge" style="font-size:11px;font-weight:700;color:var(--accent);">✨ Качество</span>
+                </div>
+                <div class="preset-grid" role="radiogroup" aria-label="Пресет производительности и качества">
+                    <button type="button" class="preset-card" id="preset-card-performance" onclick="applyPerformancePreset('performance', true)">
+                        <div class="preset-card-head">
+                            <span class="preset-icon">⚡</span>
+                            <span class="preset-name">Производительность</span>
+                            <span class="preset-check" id="preset-check-performance">✓</span>
+                        </div>
+                        <div class="preset-desc">Без blur и тяжёлых эффектов — минимум нагрузки на ЦП и батарею.</div>
+                    </button>
+                    <button type="button" class="preset-card active" id="preset-card-quality" onclick="applyPerformancePreset('quality', true)">
+                        <div class="preset-card-head">
+                            <span class="preset-icon">✨</span>
+                            <span class="preset-name">Качество</span>
+                            <span class="preset-check" id="preset-check-quality">✓</span>
+                        </div>
+                        <div class="preset-desc">Плавные анимации, адаптивный цвет обложки и предзагрузка треков.</div>
+                    </button>
+                </div>
+            </div>
+
+            <div class="custom-theme-settings-block set-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+                    <div class="set-card-title">Своя тема и обои</div>
+                    <label style="display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:700;cursor:pointer;">
+                        <input id="ct-enabled" type="checkbox" onchange="previewCustomThemeFromInputs()" style="width:15px;height:15px;accent-color:var(--accent);cursor:pointer;">
+                        <span>Вкл</span>
+                    </label>
+                </div>
+                <div class="ct-color-grid">
+                    <label class="ct-color-item"><span>Акцент</span><input type="color" id="ct-accent" value="#1ed760" oninput="previewCustomThemeFromInputs()"></label>
+                    <label class="ct-color-item"><span>Фон</span><input type="color" id="ct-bg" value="#0a0a0d" oninput="previewCustomThemeFromInputs()"></label>
+                    <label class="ct-color-item"><span>Меню</span><input type="color" id="ct-sidebar" value="#0d0d12" oninput="previewCustomThemeFromInputs()"></label>
+                    <label class="ct-color-item"><span>Карточки</span><input type="color" id="ct-card" value="#14141a" oninput="previewCustomThemeFromInputs()"></label>
+                    <label class="ct-color-item"><span>Текст</span><input type="color" id="ct-text" value="#f5f7fa" oninput="previewCustomThemeFromInputs()"></label>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;margin-top:8px;margin-bottom:6px;">
+                    <input id="ct-bg-image" class="modal-input" type="text" placeholder="Ссылка на фон или загрузи файл →" oninput="previewCustomThemeFromInputs()" style="margin-bottom:0;flex:1;">
+                    <button type="button" class="btn-ghost" style="padding:8px 10px;font-size:12px;white-space:nowrap;" onclick="document.getElementById('ct-bg-file').click()">🖼 Файл</button>
+                    <input type="file" id="ct-bg-file" accept="image/*" style="display:none" onchange="uploadCustomWallpaperFile(event)">
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-sub);margin-bottom:6px;">
+                    <span style="white-space:nowrap;">Яркость фона: <b id="ct-bg-op-val">35%</b></span>
+                    <input id="ct-bg-opacity" type="range" min="0.1" max="0.8" step="0.05" value="0.35" style="flex:1;accent-color:var(--accent);" oninput="previewCustomThemeFromInputs()">
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                    <button type="button" class="btn-ghost" style="padding:5px 10px;font-size:11.5px;" onclick="saveCustomTheme()">Сохранить</button>
+                    <button type="button" class="btn-ghost" style="padding:5px 10px;font-size:11.5px;" onclick="copyCustomThemeCode()">Код</button>
+                    <button type="button" class="btn-ghost" style="padding:5px 10px;font-size:11.5px;" onclick="importCustomThemeCode()">Вставить</button>
+                    <button type="button" class="btn-ghost" style="padding:5px 10px;font-size:11.5px;" onclick="resetCustomTheme()">Сброс</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- TAB 3: ИСТОЧНИКИ И DISCORD -->
+        <div class="settings-pane" id="spane-sources" style="display:none;">
+            <div class="set-card">
+                <div class="set-card-title" style="margin-bottom:6px;">Яндекс Музыка <span id="set-ym-st" style="color:var(--text-muted);font-weight:600;"></span></div>
+                <div class="set-hint" style="margin-bottom:8px;">SoundCloud, YouTube Music и «Без VPN · MP3» работают сразу. Токен ЯМ открывает 320k, Мою волну и любимые.</div>
+                <input id="set-ym-input" class="modal-input" type="password" placeholder="Вставьте токен ЯМ (или ссылку с access_token=...)" style="margin-bottom:0;">
+            </div>
+
+            <div class="discord-rpc-settings-block set-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+                    <div>
+                        <div class="set-card-title">Discord Rich Presence</div>
+                        <div id="set-rpc-st" style="font-size:11.5px;color:var(--text-sub);margin-top:2px;">Выключено</div>
+                    </div>
+                    <label style="display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:700;cursor:pointer;">
+                        <input id="set-rpc-enabled" type="checkbox" style="width:15px;height:15px;accent-color:var(--accent);cursor:pointer;">
+                        <span>Вкл</span>
+                    </label>
+                </div>
+                <input id="set-rpc-cid" class="modal-input" type="text" placeholder="Discord Application ID (например: 1312345678901234567)" style="margin-bottom:8px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span style="font-size:11.5px;color:var(--text-sub);white-space:nowrap;">Статус:</span>
+                    <select id="set-rpc-mode" class="modal-input" style="margin-bottom:0;padding:7px 10px;font-size:12.5px;background:#101018;color:var(--text);cursor:pointer;">
+                        <option value="app">Слушает Rift</option>
+                        <option value="artist">Слушает &lt;Исполнитель&gt;</option>
+                        <option value="track">Слушает &lt;Название трека&gt;</option>
+                    </select>
+                </div>
+            </div>
+
+            <div id="pc-python-notice" class="pc-python-notice">
+                <b>ПК из исходников:</b> требуется Python 3.14+.
+            </div>
+        </div>
+
+        <!-- TAB 4: СЕТЬ, WI-FI И ДИАГНОСТИКА -->
+        <div class="settings-pane" id="spane-net" style="display:none;">
+            <div class="set-row-action">
+                <div>
+                    <div class="set-row-title">Wi-Fi аккаунт и перекачка</div>
+                    <div class="set-row-sub">Перенос плейлистов и лайков между ПК и телефоном</div>
+                </div>
+                <button type="button" class="btn-ghost" style="padding:7px 12px;font-size:12px;" onclick="closeModal('modal-settings'); openWifiSyncModal();">Открыть</button>
+            </div>
+
+            <div class="set-card">
+                <div class="set-card-head">
+                    <span class="set-card-title">Диагностика потока и сети</span>
+                    <div style="display:flex;gap:6px;">
+                        <button type="button" class="btn-ghost" style="padding:4px 8px;font-size:11px;" onclick="loadNetworkDiagnostics()">↻</button>
+                        <button type="button" class="btn-ghost" style="padding:4px 8px;font-size:11px;" onclick="clearNetworkDiagnostics()">Очистить</button>
+                    </div>
+                </div>
+                <div id="net-diag-summary" class="net-diag-summary">Авто-докачка с байта обрыва · до 3 попыток · контроль зависания (9с).</div>
+                <div id="net-diag-list" class="net-diag-list">
+                    <div class="net-diag-empty">Сбоев сети за сессию не зафиксировано.</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="modal-actions" style="margin-top:12px;">
             <button class="btn-ghost" onclick="closeModal('modal-settings')">Закрыть</button>
-            <button class="btn-primary ym" onclick="saveSettingsTokens()">Сохранить и применить</button>
+            <button class="btn-primary ym" onclick="saveSettingsTokens()">Сохранить</button>
         </div>
     </div>
 </div>

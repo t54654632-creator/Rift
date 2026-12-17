@@ -55,6 +55,8 @@ window.riftImgErr = function (img) {
 
 const state = {
     view: 'home',
+    audioQuality: (function() { try { const q = localStorage.getItem('rift_audio_quality_v1') || 'auto'; return ['auto','128','192','320'].includes(q) ? q : 'auto'; } catch (e) { return 'auto'; } })(),
+    netDiagLog: [],
     ymEnabled: false,
     ymAccount: '',
     dzEnabled: false,
@@ -445,6 +447,7 @@ function updateTimeLabels(cur, dur) {
 function buildStreamUrl(track, refresh = false) {
     const params = new URLSearchParams();
     if (refresh) params.set('refresh', '1');
+    if (state.audioQuality && state.audioQuality !== 'auto') params.set('q', state.audioQuality);
     if ((track.source === 'sc' || track.source === 'free') && track.webpage_url) params.set('url', track.webpage_url);
     const qs = params.toString() ? `?${params.toString()}` : '';
     return `/api/stream/${encodeURIComponent(track.id)}${qs}`;
@@ -780,7 +783,7 @@ async function prefetchNextTrack(delayMs = 1200) {
         fetch('/api/prefetch/batch', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ tracks: items }),
+            body: JSON.stringify({ tracks: items, quality: state.audioQuality || 'auto' }),
         }).catch(() => {});
     }, Math.max(300, delayMs));
 }
@@ -816,7 +819,112 @@ function startSmoothProgressLoop() {
     }, 160);
 }
 
+let _stallWatchdogTimer = null;
+let _stallWatchTimeAtArm = -1;
+let _reconnectBackoffTimer = null;
+
+function clearStallWatchdog() {
+    if (_stallWatchdogTimer) {
+        clearTimeout(_stallWatchdogTimer);
+        _stallWatchdogTimer = null;
+    }
+    _stallWatchTimeAtArm = -1;
+}
+
+function recordClientNetDiag(stage, reason, recovered = false) {
+    const t = getCurrentTrack();
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const entry = {
+        time_str: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+        track_id: t?.id || '',
+        source: t?.source || 'net',
+        stage,
+        reason: String(reason || '').slice(0, 150),
+        recovered: Boolean(recovered),
+    };
+    state.netDiagLog.unshift(entry);
+    if (state.netDiagLog.length > 25) state.netDiagLog.length = 25;
+}
+
+function getQualityDisplayTag(source) {
+    const q = state.audioQuality || 'auto';
+    if (q !== 'auto') return `${q}k`;
+    return source === 'ym' ? '320k' : '';
+}
+
+function armStallWatchdog(reasonLabel = 'Буферизация...') {
+    if (state.userPaused || audio.paused || !audio.src) return;
+    const t = getCurrentTrack();
+    if (!t || t.source === 'local' || isTrackOffline(t.id)) return;
+    if (_stallWatchdogTimer) return;
+    _stallWatchTimeAtArm = Number(audio.currentTime || 0);
+    const armedTrackId = t.id;
+    _stallWatchdogTimer = setTimeout(() => {
+        _stallWatchdogTimer = null;
+        if (state.userPaused || audio.paused) return;
+        const curT = getCurrentTrack();
+        if (!curT || curT.id !== armedTrackId) return;
+        const curPos = Number(audio.currentTime || 0);
+        // Если время воспроизведения сдвинулось — поток уже ожил
+        if (curPos - _stallWatchTimeAtArm > 0.35) return;
+        recoverInterruptedStream('Зависание буферизации (сеть / VPN)', curPos || state.lastKnownPos || 0);
+    }, 9000);
+}
+
+function describeMediaError() {
+    const err = audio.error;
+    if (!err) return 'Обрыв соединения (сеть / VPN)';
+    if (err.code === 2) return 'Сбой сети / VPN (MEDIA_ERR_NETWORK)';
+    if (err.code === 3) return 'Обрыв потока при декодировании';
+    if (err.code === 4) return 'Источник отклонил поток или истекла ссылка';
+    return `Ошибка потока (код ${err.code})`;
+}
+
+function recoverInterruptedStream(reasonText, targetPos = null) {
+    const track = getCurrentTrack();
+    if (!track || state.userPaused) return;
+    clearStallWatchdog();
+    clearTimeout(_reconnectBackoffTimer);
+
+    const savedPos = targetPos != null
+        ? Math.max(0, Number(targetPos))
+        : ((state.lastKnownTrackId === track.id) ? Math.max(0, Number(state.lastKnownPos || audio.currentTime || 0)) : Math.max(0, Number(audio.currentTime || 0)));
+
+    if (state.retryCountForCurrent < 3) {
+        state.retryCountForCurrent++;
+        const attempt = state.retryCountForCurrent;
+        const delay = attempt === 1 ? 500 : (attempt === 2 ? 1200 : 2200);
+        const posStr = savedPos >= 1 ? ` с ${fmtTime(savedPos)}` : '';
+        const st = document.getElementById('np-status');
+        if (st) st.textContent = `Восстановление (${attempt}/3)${posStr}...`;
+        recordClientNetDiag('reconnect', `${reasonText} → попытка ${attempt}/3${posStr}`, true);
+        if (attempt === 1) {
+            toast(`Переподключаю «${track.title}» (${attempt}/3)...`, true);
+        }
+        const expectedTrackId = track.id;
+        _reconnectBackoffTimer = setTimeout(() => {
+            if (state.userPaused) return;
+            const cur = getCurrentTrack();
+            if (!cur || cur.id !== expectedTrackId) return;
+            // На 2-й и 3-й попытке принудительно обновляем ссылку потока (refresh=1) и возвращаемся на ту же секунду!
+            reconnectCurrentTrackAtPos(savedPos, attempt >= 2);
+        }, delay);
+        return;
+    }
+
+    recordClientNetDiag('failed', `${track.title}: ${reasonText} (3/3 не удалось)`, false);
+    const st = document.getElementById('np-status');
+    if (st) st.textContent = `Сбой: ${reasonText}`;
+    toast(`Не удалось восстановить «${track.title}» (${reasonText}) — пропускаю`, true);
+    _reconnectBackoffTimer = setTimeout(() => {
+        if (!state.userPaused) nextTrack();
+    }, 1000);
+}
+
 audio.addEventListener('playing', () => {
+    clearStallWatchdog();
+    state.retryCountForCurrent = 0;
     setPlayingState(true);
     startSmoothProgressLoop();
     prefetchNextTrack(600);
@@ -824,12 +932,14 @@ audio.addEventListener('playing', () => {
     if (!t) return;
     const st = document.getElementById('np-status');
     const waveSuffix = state.activeWave?.label ? ` · ${state.activeWave.label}` : '';
+    const qTag = getQualityDisplayTag(t.source);
+    const qSuffix = qTag ? ` · ${qTag}` : '';
     if (t.source === 'local') st.textContent = 'Офлайн-папка · Локальный файл';
     else if (isTrackOffline(t.id)) st.textContent = `Офлайн · ${badgeMeta(t.source).text}${waveSuffix}`;
     else if (t.source === 'free') st.textContent = `Без VPN · MP3${waveSuffix}`;
-    else if (t.source === 'ym') st.textContent = `Яндекс Музыка · 320k${waveSuffix}`;
-    else if (t.source === 'sc') st.textContent = `SoundCloud${waveSuffix}`;
-    else st.textContent = `YouTube Music${waveSuffix}`;
+    else if (t.source === 'ym') st.textContent = `Яндекс Музыка${qSuffix}${waveSuffix}`;
+    else if (t.source === 'sc') st.textContent = `SoundCloud${qSuffix}${waveSuffix}`;
+    else st.textContent = `YouTube Music${qSuffix}${waveSuffix}`;
 });
 audio.addEventListener('progress', () => {
     try {
@@ -839,12 +949,28 @@ audio.addEventListener('progress', () => {
         }
     } catch (e) {}
 });
-audio.addEventListener('waiting', () => { document.getElementById('np-status').textContent = 'Буферизация...'; });
-audio.addEventListener('pause', () => { setPlayingState(false); stopSmoothProgressLoop(); });
+audio.addEventListener('waiting', () => {
+    document.getElementById('np-status').textContent = 'Буферизация...';
+    armStallWatchdog('waiting');
+});
+audio.addEventListener('stalled', () => {
+    if (!audio.paused && !state.userPaused) {
+        document.getElementById('np-status').textContent = 'Ожидание сети...';
+        armStallWatchdog('stalled');
+    }
+});
+audio.addEventListener('pause', () => {
+    clearStallWatchdog();
+    setPlayingState(false);
+    stopSmoothProgressLoop();
+});
 audio.addEventListener('timeupdate', () => {
     const cur = audio.currentTime || 0;
     const dur = audio.duration || 0;
     const t = getCurrentTrack();
+    if (_stallWatchdogTimer && cur - _stallWatchTimeAtArm > 0.25) {
+        clearStallWatchdog();
+    }
     if (t && cur > 0.2) {
         state.lastKnownTrackId = t.id;
         state.lastKnownPos = cur;
@@ -890,33 +1016,25 @@ audio.addEventListener('ended', () => {
 audio.addEventListener('error', () => {
     const track = getCurrentTrack();
     if (!track) return;
+    clearStallWatchdog();
     // Если трек стоит на паузе (например, экран заблокировали/разблокировали на телефоне) —
     // НЕ пропускаем и не сбрасываем его! Просто переподключим поток при снятии с паузы.
     if (state.userPaused) {
         state.needsReconnectOnPlay = true;
         return;
     }
-    if (state.retryCountForCurrent < 1) {
-        state.retryCountForCurrent++;
-        toast(`Переподключаю «${track.title}»...`, true);
-        setTimeout(() => {
-            if (!state.userPaused) playIndex(state.currentIndex, true);
-        }, 500);
-        return;
-    }
-    toast(`Трек «${track.title}» недоступен — пропускаю`, true);
-    setTimeout(() => {
-        if (!state.userPaused) nextTrack();
-    }, 900);
+    const reason = describeMediaError();
+    recoverInterruptedStream(reason);
 });
 
-function reconnectCurrentTrackAtPos(targetSec = 0) {
+function reconnectCurrentTrackAtPos(targetSec = 0, forceRefresh = false) {
     const t = getCurrentTrack();
     if (!t) return;
+    clearStallWatchdog();
     const seekSec = Math.max(0, Number(targetSec || 0));
     state.needsReconnectOnPlay = false;
     state.userPaused = false;
-    audio.src = buildStreamUrl(t, false);
+    audio.src = buildStreamUrl(t, Boolean(forceRefresh));
     audio.load();
     const restorePos = () => {
         if (seekSec > 0.5 && audio.duration && isFinite(audio.duration)) {
@@ -3939,10 +4057,108 @@ function renderDiscordRpcStatusText(d) {
     }
 }
 
-async function openSettingsModal() {
+function switchSettingsTab(tab) {
+    const tabs = ['sound', 'look', 'sources', 'net'];
+    const active = tabs.includes(tab) ? tab : 'sound';
+    tabs.forEach(t => {
+        document.getElementById(`stab-${t}`)?.classList.toggle('active', t === active);
+        const pane = document.getElementById(`spane-${t}`);
+        if (pane) pane.style.display = t === active ? '' : 'none';
+    });
+    if (active === 'net') loadNetworkDiagnostics();
+}
+
+function getAudioQualityLabel(q) {
+    const val = String(q || state.audioQuality || 'auto').toLowerCase();
+    if (val === '128') return '128 кбит/с';
+    if (val === '192') return '192 кбит/с';
+    if (val === '320') return '320 кбит/с';
+    return 'Авто';
+}
+
+function syncAudioQualityUi() {
+    const q = state.audioQuality || 'auto';
+    ['auto', '128', '192', '320'].forEach(opt => {
+        document.getElementById(`qopt-${opt}`)?.classList.toggle('active', opt === q);
+    });
+    const badge = document.getElementById('set-quality-badge');
+    if (badge) badge.textContent = getAudioQualityLabel(q);
+}
+
+function applyAudioQuality(quality, saveToServer = true, showNotice = true) {
+    const q = ['auto', '128', '192', '320'].includes(String(quality)) ? String(quality) : 'auto';
+    const changed = state.audioQuality !== q;
+    state.audioQuality = q;
+    try { localStorage.setItem('rift_audio_quality_v1', q); } catch (e) {}
+    syncAudioQualityUi();
+    if (saveToServer) {
+        fetch('/api/settings/ui', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audio_quality: q }),
+        }).catch(() => {});
+    }
+    if (changed && showNotice) {
+        const cur = getCurrentTrack();
+        toast(`Качество звука: ${getAudioQualityLabel(q)}`);
+        // Если прямо сейчас играет сетевой трек — бесшовно переподключаем на той же секунде в новом битрейте
+        if (cur && cur.source !== 'local' && cur.source !== 'radio' && !isTrackOffline(cur.id) && audio.src && !audio.paused) {
+            const pos = Number(audio.currentTime || state.lastKnownPos || 0);
+            reconnectCurrentTrackAtPos(pos, false);
+        }
+    }
+}
+
+function cycleAudioQuality() {
+    const order = ['auto', '128', '192', '320'];
+    const idx = order.indexOf(state.audioQuality || 'auto');
+    const next = order[(idx + 1) % order.length];
+    applyAudioQuality(next, true, true);
+}
+
+async function loadNetworkDiagnostics() {
+    const sumEl = document.getElementById('net-diag-summary');
+    const listEl = document.getElementById('net-diag-list');
+    if (!listEl) return;
+    let srvEvents = [];
+    let srvStats = { resumes: 0, errors: 0, hls_retries: 0 };
+    try {
+        const res = await fetch('/api/diagnostics/network');
+        if (res.ok) {
+            const d = await res.json();
+            srvEvents = Array.isArray(d.events) ? d.events : [];
+            srvStats = d.stats || srvStats;
+        }
+    } catch (e) {}
+
+    const allEvents = [...state.netDiagLog, ...srvEvents].slice(0, 18);
+    if (sumEl) {
+        sumEl.textContent = `Качество: ${getAudioQualityLabel(state.audioQuality)} · Авто-восстановлений: ${srvStats.resumes || 0} · Ошибок: ${srvStats.errors || 0}`;
+    }
+    if (!allEvents.length) {
+        listEl.innerHTML = '<div class="net-diag-empty">Сбоев сети за сессию не зафиксировано — поток стабилен.</div>';
+        return;
+    }
+    listEl.innerHTML = allEvents.map(ev => {
+        const cls = ev.recovered ? 'net-diag-row ok' : 'net-diag-row';
+        const src = esc((ev.source || 'net').toUpperCase());
+        return `<div class="${cls}"><b>[${esc(ev.time_str || '')} · ${src}]</b> ${esc(ev.reason || ev.stage || '')}</div>`;
+    }).join('');
+}
+
+async function clearNetworkDiagnostics() {
+    state.netDiagLog = [];
+    try { await fetch('/api/diagnostics/network', { method: 'DELETE' }); } catch (e) {}
+    loadNetworkDiagnostics();
+    toast('Журнал диагностики очищен');
+}
+
+async function openSettingsModal(initialTab = 'sound') {
     const el = document.getElementById('set-ym-input');
     if (el) el.value = '';
     syncPresetCardsUi();
+    syncAudioQualityUi();
+    switchSettingsTab(initialTab);
     document.getElementById('modal-settings').classList.add('open');
     try {
         const [rTok, rRpc] = await Promise.all([
@@ -4339,6 +4555,10 @@ async function syncUiSettingsFromServer() {
             if (!hasLocalPreset || d.preset !== currentPerfPreset) {
                 applyPerformancePreset(d.preset, false, false);
             }
+        }
+        if (d.audio_quality && ['auto', '128', '192', '320'].includes(d.audio_quality)) {
+            const hasLocalQ = Boolean(localStorage.getItem('rift_audio_quality_v1'));
+            if (!hasLocalQ) applyAudioQuality(d.audio_quality, false, false);
         }
     } catch (e) {}
 }
@@ -5622,52 +5842,54 @@ function openTrackMenuForTrack(ev, track, playlistId = null) {
         <div class="tm-stats-box" id="tm-stats-box">
             ${buildTrackMenuStatsHtml(track, cachedStats, !cachedStats && track.source !== 'local')}
         </div>
-        <button type="button" class="tm-item" onclick="runTrackMenuAction('play_next')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
-            <span>Играть следующим</span>
-        </button>
-        <button type="button" class="tm-item" onclick="runTrackMenuAction('add_queue')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-            <span>Добавить в очередь</span>
-        </button>
-        <button type="button" class="tm-item" onclick="runTrackMenuAction('add_pl')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            <span>Добавить в плейлист</span>
-        </button>
-        <button type="button" class="tm-item ${downloaded ? 'active-opt' : ''}" onclick="runTrackMenuAction('offline')">
-            ${downloaded ? offlineIconCheckSvg(16) : offlineIconDownSvg(16)}
-            <span>${downloaded ? 'Удалить из офлайн-папки' : 'Скачать офлайн'}</span>
-        </button>
+        <div class="tm-quick-grid">
+            <button type="button" class="tm-qbtn" onclick="runTrackMenuAction('play_next')" title="Играть следующим">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                <span>Следом</span>
+            </button>
+            <button type="button" class="tm-qbtn" onclick="runTrackMenuAction('add_pl')" title="Добавить в плейлист">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Плейлист</span>
+            </button>
+            <button type="button" class="tm-qbtn ${downloaded ? 'active-opt' : ''}" onclick="runTrackMenuAction('offline')" title="${downloaded ? 'Удалить из офлайн-папки' : 'Скачать офлайн'}">
+                ${downloaded ? offlineIconCheckSvg(16) : offlineIconDownSvg(16)}
+                <span>${downloaded ? 'Офлайн ✓' : 'Скачать'}</span>
+            </button>
+            <button type="button" class="tm-qbtn ${disliked ? 'danger' : ''}" onclick="runTrackMenuAction('dislike')" title="${disliked ? 'Убрать дизлайк' : 'Дизлайк'}">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="${disliked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+                <span>Дизлайк</span>
+            </button>
+        </div>
         <div class="tm-sep"></div>
-        <button type="button" class="tm-item" onclick="runTrackMenuAction('find_uncensored')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
-            <span>Найти без цензуры (без VPN)</span>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('add_queue')">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <span>В конец очереди</span>
         </button>
         <button type="button" class="tm-item" onclick="runTrackMenuAction('wave_track')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
-            <span>Волна по этому треку</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12h3l2-6 4 12 3-8 2 4h6"/></svg>
+            <span>Волна по треку</span>
+        </button>
+        <button type="button" class="tm-item" onclick="runTrackMenuAction('find_uncensored')">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+            <span>Без цензуры (без VPN)</span>
         </button>
         <button type="button" class="tm-item" onclick="runTrackMenuAction('go_artist')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
             <span>К исполнителю</span>
         </button>
         ${track.album_id ? `
         <button type="button" class="tm-item" onclick="runTrackMenuAction('go_album')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
-            <span>Перейти к альбому</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>К альбому</span>
         </button>` : ''}
-        <div class="tm-sep"></div>
-        <button type="button" class="tm-item ${disliked ? 'danger' : ''}" onclick="runTrackMenuAction('dislike')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="${disliked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
-            <span>${disliked ? 'Убрать дизлайк' : 'Дизлайк'}</span>
-        </button>
         <button type="button" class="tm-item" onclick="runTrackMenuAction('cover')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
             <span>Сменить обложку</span>
         </button>
         ${playlistId ? `
+        <div class="tm-sep"></div>
         <button type="button" class="tm-item danger" onclick="runTrackMenuAction('remove_pl')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
             <span>Удалить из плейлиста</span>
         </button>` : ''}
     `;
@@ -5750,12 +5972,19 @@ function updatePlayerToolsBadge() {
 function runPlayerToolAction(action) {
     if (action === 'sleep') {
         cycleSleepTimer();
-        // Обновляем статус таймера прямо в открытом меню без закрытия
         const stLbl = document.getElementById('tm-sleep-val');
         const stBtn = document.getElementById('tm-sleep-btn');
         const active = Boolean(sleepEndsAt && sleepEndsAt > Date.now());
         if (stLbl) stLbl.textContent = getSleepTimerLabel();
         if (stBtn) stBtn.classList.toggle('active-opt', active);
+        return;
+    }
+    if (action === 'quality') {
+        cycleAudioQuality();
+        const qLbl = document.getElementById('tm-quality-val');
+        const qBtn = document.getElementById('tm-quality-btn');
+        if (qLbl) qLbl.textContent = getAudioQualityLabel(state.audioQuality);
+        if (qBtn) qBtn.classList.toggle('active-opt', state.audioQuality !== 'auto');
         return;
     }
     closeTrackMenu();
@@ -5787,6 +6016,11 @@ function openPlayerToolsMenu(ev) {
 
     sheet.innerHTML = `
         <div class="tm-tools-head">Инструменты плеера</div>
+        <button type="button" id="tm-quality-btn" class="tm-item ${state.audioQuality !== 'auto' ? 'active-opt' : ''}" onclick="runPlayerToolAction('quality')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
+            <span style="flex:1;">Качество звука</span>
+            <span id="tm-quality-val" class="tm-right-tag tabular">${esc(getAudioQualityLabel(state.audioQuality))}</span>
+        </button>
         <button type="button" id="tm-sleep-btn" class="tm-item ${sleepOn ? 'active-opt' : ''}" onclick="runPlayerToolAction('sleep')">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
             <span style="flex:1;">Таймер сна</span>

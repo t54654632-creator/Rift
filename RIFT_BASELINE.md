@@ -1,22 +1,22 @@
-# Rift v8.2.24 — Актуальная база (Baseline) и сводка патчей v8.2.16–v8.2.24
+# Rift v8.2.25 — Актуальная база (Baseline) и сводка патчей v8.2.16–v8.2.25
 
-> **Правило работы с патчами:** начиная с **`v8.2.24`**, этот срез является единой точкой отсчёта (clean baseline).
-> Прошлые патчи (`v8.2.15` и ниже, а также промежуточные `v8.2.16`–`v8.2.19`) **не подтягивать и не накатывать повторно** — все их изменения уже объединены в текущем коде. Все следующие обновления строить строго поверх `v8.2.24`.
+> **Правило работы с патчами:** начиная с **`v8.2.25`**, этот срез является единой точкой отсчёта (clean baseline).
+> Прошлые патчи (`v8.2.15` и ниже, а также промежуточные `v8.2.16`–`v8.2.19`) **не подтягивать и не накатывать повторно** — все их изменения уже объединены в текущем коде. Все следующие обновления строить строго поверх `v8.2.25`.
 
 ---
 
 ## 1. Текущая версия и синхронизация билда
 
-* **Версия приложения (`config.py` → `APP_VERSION`):** `8.2.24`
-* **Android (`android/app/build.gradle.kts`):** `versionCode = 844`, `versionName = "8.2.24"`
-* **Android User-Agent (`MainActivity.kt`, `RiftPlaybackService.kt`):** `RiftAndroid/8.2.24`
-* **Веб-шаблон (`web/templates/player.html`):** `v8.2.23`
+* **Версия приложения (`config.py` → `APP_VERSION`):** `8.2.25`
+* **Android (`android/app/build.gradle.kts`):** `versionCode = 845`, `versionName = "8.2.25"`
+* **Android User-Agent (`MainActivity.kt`, `RiftPlaybackService.kt`):** `RiftAndroid/8.2.25`
+* **Веб-шаблон (`web/templates/player.html`):** `v8.2.25`
 * **Стек:** Python (Flask + Waitress + SQLite + PyWebView/WebView2 на Windows), Android (Kotlin + WebView + Chaquopy Python 3.12 + MediaSession/ForegroundService), Vanilla JS/CSS.
 * **Источники:** Яндекс Музыка (320 кбит/с по токену), SoundCloud (без токена, 4-уровневый fallback), YouTube Music (без токена), локальная офлайн-папка (`offline_music/`).
 
 ---
 
-## 2. Объединённые патчи (`v8.2.16` → `v8.2.24`)
+## 2. Объединённые патчи (`v8.2.16` → `v8.2.25`)
 
 ### `v8.2.16` — Оптимизация CPU и RAM (Windows WebView2 + GPU-рендер)
 * **`rift_desktop.py`:**
@@ -106,9 +106,22 @@
   * Если у трека SC доступен только HLS, `api_stream` больше не ждёт загрузки всех 30–85 кусков: звук стартует сразу после 1-го сегмента (~0.4–1с), остальные куски докачиваются скользящим окном из 4 потоков впереди и автоматически сохраняются в кэш для мгновенной перемотки и повтора.
   * Таймаут одного сегмента снижен с `(10, 25)` до `(4, 7)` сек, манифеста — до `(4, 8)` сек.
 
+### `v8.2.25` — Стабильность стриминга (докачка, 3 попытки, watchdog), качество 128/192/320k и лёгкие меню
+* **Неубиваемый стриминг (`rift.py`, `web/static/js/player.js`):**
+  * В `api_stream` реализована **автоматическая серверная докачка с байта обрыва (`Range: bytes=<offset>-`)** до 3 раз при разрыве соединения (4G+ / VPN) + до 3 попыток на каждый HLS-сегмент.
+  * В `player.js` увеличено число переподключений до **3 попыток** с откатом (0.5с / 1.2с / 2.2с) и **точным продолжением с сохранённой секунды** (`reconnectCurrentTrackAtPos`) вместо сброса трека в начало.
+  * Добавлен **watchdog на 9 секунд** (`waiting` / `stalled`): если буферизация зависла без явной ошибки, плеер сам переподключает поток в ту же позицию.
+* **Выбор качества звука (`Авто / 128 / 192 / 320 кбит/с`) и диагностика сети (`rift.py`, `player.html`, `player.js`):**
+  * Добавлена настройка `audio_quality` (в `ui_settings.json`, настройках и меню инструментов `⋮`), реально выбирающая битрейт в ЯМ, SoundCloud и экономичном режиме 128k для YTM.
+  * Добавлен эндпоинт `GET/DELETE /api/diagnostics/network` и журнал сетевых событий/восстановлений в настройках (`Сеть`).
+* **Улучшенные и менее нагруженные меню (`player.html`, `player.css`, `player.js`):**
+  * **Настройки (`#modal-settings`)** пересобраны в 4 чистые вкладки (`Звук` · `Вид` · `Источники` · `Сеть`) вместо одной длинной простыни.
+  * **Контекстное меню трека (`⋮`)** облегчено: 4 частых действия (`Следом`, `Плейлист`, `Скачать`, `Дизлайк`) вынесены в компактную верхнюю сетку иконок, убрано визуальное загромождение.
+  * Разгружены **боковая панель** (4 главных раздела + компактный футер), **верхняя панель** (только Поиск, Островок, Моя волна, ⚙) и **шапка экрана текста Stage** (убраны дублирующиеся кнопки Волны).
+
 ---
 
-## 3. Хоткеи и управление (актуально для `v8.2.24`)
+## 3. Хоткеи и управление (актуально для `v8.2.25`)
 
 | Клавиша / жест | Действие |
 | :--- | :--- |
@@ -129,7 +142,7 @@
 
 ## 4. Состав архива baseline (`18` файлов)
 
-1. `RIFT_BASELINE.md` — этот файл (единая база состояния и патчей `v8.2.16`–`v8.2.24`)
+1. `RIFT_BASELINE.md` — этот файл (единая база состояния и патчей `v8.2.16`–`v8.2.25`)
 2. `.github/workflows/build.yml` — GitHub Actions сборка Windows EXE (PyInstaller + ZIP + Release)
 3. `config.py` — пути, лимиты кэша, `APP_VERSION`, атомарная запись JSON
 4. `rift.py` — Flask/Waitress API (ЯМ, SC, YTM, Wave, Lyrics, Offline, Wi-Fi sync, Stats, Durations)
@@ -140,7 +153,7 @@
 9. `web/static/css/player.css` — стили, темы (`OLED` / `Тёмная` / кастомная), пресеты (`Качество` / `Производительность`)
 10. `web/static/js/player.js` — вся клиентская логика, EQ Web Audio, караоке-синхронизация, меню `⋮`, хоткеи
 11. `web/static/js/island.js` — клиент мини-островка
-12. `android/app/build.gradle.kts` — Gradle + Chaquopy Python 3.12 (`versionCode = 844`)
+12. `android/app/build.gradle.kts` — Gradle + Chaquopy Python 3.12 (`versionCode = 845`)
 13. `android/app/src/main/python/android_entry.py` — запуск локального сервера Rift внутри Android
 14. `android/app/src/main/java/com/rift/music/MainActivity.kt` — WebView + JS Bridge + media keys
 15. `android/app/src/main/java/com/rift/music/RiftPlaybackService.kt` — Foreground Service + MediaSession (Galaxy Buds 3 / AVRCP)
@@ -150,9 +163,9 @@
 
 ---
 
-## 5. Чеклист при выпуске следующего патча (`v8.2.25+`)
+## 5. Чеклист при выпуске следующего патча (`v8.2.26+`)
 
-1. Работать **только от текущего кода `v8.2.24`** (не откатывать и не накладывать старые архивы).
+1. Работать **только от текущего кода `v8.2.25`** (не откатывать и не накладывать старые архивы).
 2. Поднять версию синхронно в 5 файлах:
    * `config.py` (`APP_VERSION`)
    * `web/templates/player.html` (`.brand-tag`)
@@ -163,5 +176,5 @@
 4. Проверить синтаксис Python (`ast.parse`), баланс скобок CSS и валидацию JS.
 5. Запушить и собрать релиз:
    ```powershell
-   git add .; git commit -m "Rift v8.2.24: instant SoundCloud start (direct progressive MP3 + streaming HLS)"; git push origin main; git tag -f v8.2.24; git push -f origin v8.2.24
+   git add .; git commit -m "Rift v8.2.25: stream resume, 128/192/320k quality, watchdog & clean menus"; git push origin main; git tag -f v8.2.25; git push -f origin v8.2.25
    ```

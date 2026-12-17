@@ -412,8 +412,47 @@ def api_desktop_window(action: str):
 
 
 
+_VALID_AUDIO_QUALITIES = ("auto", "128", "192", "320")
+_net_diag_lock = threading.Lock()
+_net_diag_events: deque[dict] = deque(maxlen=30)
+_net_diag_stats = {"resumes": 0, "errors": 0, "hls_retries": 0}
+
+
+def _normalize_audio_quality(val) -> str:
+    s = str(val or "auto").strip().lower()
+    return s if s in _VALID_AUDIO_QUALITIES else "auto"
+
+
+def _record_net_diag(
+    track_id: str,
+    source: str,
+    stage: str,
+    reason: str,
+    http_code: int = 0,
+    recovered: bool = False,
+) -> None:
+    entry = {
+        "ts": round(time.time(), 2),
+        "time_str": time.strftime("%H:%M:%S"),
+        "track_id": str(track_id or "")[:36],
+        "source": str(source or "net"),
+        "stage": str(stage or "stream"),
+        "reason": str(reason or "")[:160],
+        "http_code": int(http_code or 0),
+        "recovered": bool(recovered),
+    }
+    with _net_diag_lock:
+        _net_diag_events.appendleft(entry)
+        if recovered:
+            _net_diag_stats["resumes"] += 1
+        elif stage == "hls_retry":
+            _net_diag_stats["hls_retries"] += 1
+        else:
+            _net_diag_stats["errors"] += 1
+
+
 def _load_ui_settings() -> dict:
-    defaults = {"theme": "oled", "preset": "quality"}
+    defaults = {"theme": "oled", "preset": "quality", "audio_quality": "auto"}
     try:
         if os.path.exists(config.UI_SETTINGS_FILE):
             with open(config.UI_SETTINGS_FILE, "r", encoding="utf-8") as f:
@@ -423,17 +462,24 @@ def _load_ui_settings() -> dict:
                 p = str(raw.get("preset") or "quality").strip().lower()
                 defaults["theme"] = "dark" if t == "dark" else "oled"
                 defaults["preset"] = "performance" if p == "performance" else "quality"
+                defaults["audio_quality"] = _normalize_audio_quality(raw.get("audio_quality"))
     except Exception as exc:
         log.debug("Не удалось прочитать ui_settings.json: %s", exc)
     return defaults
 
 
-def _save_ui_settings(theme: str | None = None, preset: str | None = None) -> dict:
+def _save_ui_settings(
+    theme: str | None = None,
+    preset: str | None = None,
+    audio_quality: str | None = None,
+) -> dict:
     cur = _load_ui_settings()
     if theme is not None:
         cur["theme"] = "dark" if str(theme).strip().lower() == "dark" else "oled"
     if preset is not None:
         cur["preset"] = "performance" if str(preset).strip().lower() == "performance" else "quality"
+    if audio_quality is not None:
+        cur["audio_quality"] = _normalize_audio_quality(audio_quality)
     try:
         config.atomic_write_json(config.UI_SETTINGS_FILE, cur)
     except Exception as exc:
@@ -447,7 +493,11 @@ def api_settings_ui():
     if request.method == "GET":
         return jsonify(_load_ui_settings())
     data = request.get_json(silent=True) or {}
-    saved = _save_ui_settings(theme=data.get("theme"), preset=data.get("preset"))
+    saved = _save_ui_settings(
+        theme=data.get("theme"),
+        preset=data.get("preset"),
+        audio_quality=data.get("audio_quality"),
+    )
     with _state_cond:
         changed = False
         if _player_live_state.get("theme") != saved["theme"]:
@@ -466,6 +516,28 @@ def api_settings_ui():
         except Exception as exc:
             log.debug("desktop theme hook error: %s", exc)
     return jsonify({"ok": True, **saved})
+
+
+@app.route("/api/diagnostics/network", methods=["GET", "DELETE"])
+def api_diagnostics_network():
+    if request.method == "DELETE":
+        with _net_diag_lock:
+            _net_diag_events.clear()
+            _net_diag_stats["resumes"] = 0
+            _net_diag_stats["errors"] = 0
+            _net_diag_stats["hls_retries"] = 0
+        return jsonify({"ok": True})
+    with _net_diag_lock:
+        events = list(_net_diag_events)[:20]
+        stats = dict(_net_diag_stats)
+    ui = _load_ui_settings()
+    return jsonify({
+        "ok": True,
+        "audio_quality": ui.get("audio_quality", "auto"),
+        "stats": stats,
+        "events": events,
+        "ym_enabled": get_ym_client() is not None,
+    })
 
 
 @app.route("/api/settings/tokens", methods=["GET", "POST"])
@@ -614,19 +686,21 @@ def fetch_hls_manifest_and_segments(
     return meta, init_url, segments
 
 
-def _download_hls_segment_fast(url: str, seg_headers: dict) -> tuple[bytes, str]:
-    """Быстрая загрузка одного HLS-сегмента с коротким таймаутом (4с/7с), чтобы 1 битый кусок не вешал трек на 25с."""
+def _download_hls_segment_fast(url: str, seg_headers: dict, track_id: str = "") -> tuple[bytes, str]:
+    """Быстрая загрузка одного HLS-сегмента (до 3 попыток с коротким таймаутом 4с/7с)."""
     last_err = None
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             resp = HTTP_SESSION.get(url, headers=seg_headers, timeout=(4, 7))
             if resp.status_code < 400:
+                if attempt > 0 and track_id:
+                    _record_net_diag(track_id, "sc", "hls_retry", f"Сегмент восстановлен с попытки {attempt + 1}", recovered=True)
                 return resp.content, resp.headers.get("Content-Type", "")
             last_err = f"HTTP {resp.status_code}"
         except Exception as exc:
             last_err = str(exc)
-        if attempt == 0:
-            time.sleep(0.15)
+        if attempt < 2:
+            time.sleep(0.2 * (attempt + 1))
     raise RuntimeError(str(last_err or "segment error"))
 
 
@@ -2381,7 +2455,7 @@ def _sc_search_artists_resilient(query: str, limit: int = 10) -> list[dict]:
     return []
 
 
-def _sc_direct_api_v2_stream(track_id: str, source_url: str = "") -> dict | None:
+def _sc_direct_api_v2_stream(track_id: str, source_url: str = "", quality: str = "auto") -> dict | None:
     """Быстрое извлечение потока SoundCloud через api-v2 с приоритетом прямого progressive MP3 (1 запрос вместо 50 кусков HLS)."""
     raw_id = str(track_id or "").strip()
     if raw_id.startswith("sc_"):
@@ -2443,9 +2517,9 @@ def _sc_direct_api_v2_stream(track_id: str, source_url: str = "") -> dict | None
                 is_mp3 = 1 if ("mpeg" in mime or "mp3" in mime) else 0
                 is_aac = 1 if ("mp4" in mime or "aac" in mime) else 0
                 is_hq = 1 if str(tc.get("quality") or "").lower() == "hq" else 0
-                # Приоритет: 1) полная версия (не 30с превью), 2) прямой progressive MP3 (мгновенный старт!),
-                # 3) HLS MP3 (мгновенный потоковый старт с 1-го куска), 4) HQ / AAC / Opus
-                return (0 if snipped else 1, is_prog, is_mp3, is_hq, is_aac)
+                # Для 128k бережём мобильный трафик (предпочитаем стандартный progressive MP3 без тяжёлого HQ)
+                hq_pref = (0 if is_hq else 1) if quality == "128" else is_hq
+                return (0 if snipped else 1, is_prog, is_mp3, hq_pref, is_aac)
 
             valid_tcs = [t for t in transcodings if isinstance(t, dict) and t.get("url")]
             valid_tcs.sort(key=_tc_rank, reverse=True)
@@ -2478,6 +2552,8 @@ def _sc_direct_api_v2_stream(track_id: str, source_url: str = "") -> dict | None
                     ext, ctype = "opus", "audio/ogg"
                 else:
                     ext, ctype = "mp3", "audio/mpeg"
+                q_norm = _normalize_audio_quality(quality)
+                cache_k = track_id if q_norm == "auto" else f"{track_id}:q{q_norm}"
                 meta = {
                     "url": cdn_url,
                     "headers": {"User-Agent": _SC_UA_HEADERS["User-Agent"]},
@@ -2485,8 +2561,9 @@ def _sc_direct_api_v2_stream(track_id: str, source_url: str = "") -> dict | None
                     "content_type": ctype,
                     "is_hls": is_hls,
                     "sc_proto": proto,
+                    "bitrate": 128 if q_norm == "128" or str(tc.get("quality") or "").lower() != "hq" else 256,
                 }
-                cache_set(_stream_cache, track_id, meta, STREAM_CACHE_TTL)
+                cache_set(_stream_cache, cache_k, meta, STREAM_CACHE_TTL)
                 return meta
         except Exception as exc:
             log.debug("SC direct api-v2 stream (%s) error: %s", track_id, exc)
@@ -2494,7 +2571,7 @@ def _sc_direct_api_v2_stream(track_id: str, source_url: str = "") -> dict | None
     return None
 
 
-def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "") -> dict | None:
+def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "", quality: str = "auto") -> dict | None:
     """Резервное извлечение аудиопотока SoundCloud через yt-dlp, если api-v2 недоступен."""
     url = str(source_url or "").strip()
     if not url:
@@ -2526,6 +2603,13 @@ def _sc_ytdlp_stream_fallback(track_id: str, source_url: str = "") -> dict | Non
             is_direct = 1 if proto in ("http", "https") else 0
             ext_low = str(f.get("ext") or "").lower()
             ext_w = 2 if ext_low == "mp3" else (1 if ext_low in ("m4a", "aac", "opus") else 0)
+            q_norm = _normalize_audio_quality(quality)
+            if q_norm == "128":
+                fit = 1 if (64 <= abr <= 145) else 0
+                return (1 if (is_direct and fit) else 0, is_direct, fit, -abs(abr - 128.0), ext_w)
+            if q_norm == "192":
+                fit = 1 if (96 <= abr <= 210) else 0
+                return (1 if (is_direct and fit) else 0, is_direct, fit, abr, ext_w)
             # Прямой progressive MP3 (>=96k) ВСЕГДА выше HLS-нарезки — 1 запрос через Zapret вместо 50!
             return (1 if (is_direct and abr >= 96) else 0, is_direct, 1 if abr >= 128 else 0, abr, ext_w)
         chosen = max(fmts, key=_sc_fmt_rank) if fmts else (info if info.get("url") else None)
@@ -5417,23 +5501,92 @@ def api_lyrics(track_id: str):
 
 
 
+def _pick_ym_download_info_by_quality(infos: list, quality: str) -> object:
+    q = _normalize_audio_quality(quality)
+    if q == "128":
+        return min(
+            infos,
+            key=lambda d: (
+                abs(int(getattr(d, "bitrate_in_kbps", 192) or 192) - 128),
+                0 if str(getattr(d, "codec", "") or "").lower() == "mp3" else 1,
+            ),
+        )
+    if q == "192":
+        return min(
+            infos,
+            key=lambda d: (
+                abs(int(getattr(d, "bitrate_in_kbps", 192) or 192) - 192),
+                0 if str(getattr(d, "codec", "") or "").lower() == "mp3" else 1,
+            ),
+        )
+    return max(
+        infos,
+        key=lambda d: (
+            int(getattr(d, "bitrate_in_kbps", 0) or 0),
+            1 if str(getattr(d, "codec", "") or "").lower() == "mp3" else 0,
+        ),
+    )
+
+
+def _ytm_low_bitrate_stream(track_id: str, target_kbps: int) -> dict | None:
+    """Извлекает экономичный аудиопоток YTM (<= 128/192 кбит/с) для стабильной работы на 4G+ и VPN."""
+    try:
+        import yt_dlp
+
+        fmt = (
+            "bestaudio[abr<=135][acodec!=none]/bestaudio[abr<=160][acodec!=none]/bestaudio"
+            if target_kbps <= 128
+            else "bestaudio[abr<=200][acodec!=none]/bestaudio"
+        )
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "format": fmt,
+            "skip_download": True,
+            "socket_timeout": 8,
+            "extractor_args": {"youtube": {"player_client": ["android", "ios", "web"]}},
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={track_id}", download=False) or {}
+        url = str(info.get("url") or "").strip()
+        if not url:
+            return None
+        ext = str(info.get("ext") or "m4a").lower()
+        ctype = "audio/webm" if ext == "webm" else ("audio/ogg" if ext in ("opus", "ogg") else "audio/mp4")
+        return {
+            "url": url,
+            "headers": dict(info.get("http_headers") or {"User-Agent": HTTP_SESSION.headers["User-Agent"]}),
+            "ext": ext,
+            "content_type": ctype,
+            "is_hls": False,
+            "bitrate": int(round(float(info.get("abr") or info.get("tbr") or target_kbps))),
+        }
+    except Exception as exc:
+        log.debug("YTM low-bitrate (%s, %sk) fallback to default: %s", track_id, target_kbps, exc)
+        return None
+
+
 def _extract_stream_info_hq(
     track_id: str,
     force_refresh: bool = False,
     source_url: str = "",
     exclude_profiles: set[str] | None = None,
+    quality: str = "auto",
 ) -> dict:
-    """Гарантирует максимальный битрейт и дедуплицирует параллельное извлечение (prefetch + play)."""
+    """Извлекает поток с учётом выбранного качества (auto/128/192/320) и дедуплицирует параллельные вызовы."""
     tid = str(track_id or "").strip()
+    q_norm = _normalize_audio_quality(quality)
+    cache_k = tid if q_norm == "auto" else f"{tid}:q{q_norm}"
+
     if not force_refresh and not exclude_profiles:
-        fast_hit = cache_get(_stream_cache, tid)
+        fast_hit = cache_get(_stream_cache, cache_k)
         if fast_hit is not None:
             return fast_hit
 
-    ext_lock = get_hls_track_lock(f"extract:{tid}")
+    ext_lock = get_hls_track_lock(f"extract:{cache_k}")
     with ext_lock:
         if not force_refresh and not exclude_profiles:
-            fast_hit2 = cache_get(_stream_cache, tid)
+            fast_hit2 = cache_get(_stream_cache, cache_k)
             if fast_hit2 is not None:
                 return fast_hit2
 
@@ -5454,7 +5607,7 @@ def _extract_stream_info_hq(
                 "content_type": "audio/mpeg",
                 "is_hls": False,
             }
-            cache_set(_stream_cache, tid, meta, STREAM_CACHE_TTL)
+            cache_set(_stream_cache, cache_k, meta, STREAM_CACHE_TTL)
             return meta
 
         if tid.startswith("ym_"):
@@ -5466,38 +5619,41 @@ def _extract_stream_info_hq(
                     if not infos and ":" in raw_id:
                         infos = ym_c.tracks_download_info(raw_id.split(":", 1)[0], get_direct_links=True) or []
                     if infos:
-                        best = max(
-                            infos,
-                            key=lambda d: (
-                                int(getattr(d, "bitrate_in_kbps", 0) or 0),
-                                1 if str(getattr(d, "codec", "") or "").lower() == "mp3" else 0,
-                            ),
-                        )
-                        direct = getattr(best, "direct_link", None) or (best.get_direct_link() if hasattr(best, "get_direct_link") else "")
+                        chosen = _pick_ym_download_info_by_quality(infos, q_norm)
+                        direct = getattr(chosen, "direct_link", None) or (chosen.get_direct_link() if hasattr(chosen, "get_direct_link") else "")
                         if direct:
-                            codec = str(getattr(best, "codec", "mp3") or "mp3").lower()
+                            codec = str(getattr(chosen, "codec", "mp3") or "mp3").lower()
                             meta = {
                                 "url": str(direct),
                                 "headers": {"User-Agent": HTTP_SESSION.headers["User-Agent"]},
                                 "ext": "m4a" if codec == "aac" else "mp3",
                                 "content_type": "audio/mp4" if codec == "aac" else "audio/mpeg",
                                 "is_hls": False,
-                                "bitrate": int(getattr(best, "bitrate_in_kbps", 0) or 0),
+                                "bitrate": int(getattr(chosen, "bitrate_in_kbps", 0) or 0),
                             }
-                            cache_set(_stream_cache, tid, meta, STREAM_CACHE_TTL)
+                            cache_set(_stream_cache, cache_k, meta, STREAM_CACHE_TTL)
                             return meta
                 except Exception as exc:
-                    log.debug("YM HQ direct stream fallback (%s): %s", tid, exc)
+                    log.debug("YM direct stream fallback (%s): %s", tid, exc)
 
         if tid.startswith("sc_"):
-            sc_meta = _sc_direct_api_v2_stream(tid, source_url=source_url)
+            sc_meta = _sc_direct_api_v2_stream(tid, source_url=source_url, quality=q_norm)
             if sc_meta is not None:
                 return sc_meta
+
+        if q_norm == "128" and not tid.startswith(("ym_", "sc_", "free_")) and not exclude_profiles:
+            low_meta = _ytm_low_bitrate_stream(tid, 128)
+            if low_meta is not None:
+                cache_set(_stream_cache, cache_k, low_meta, STREAM_CACHE_TTL)
+                return low_meta
 
         kwargs = {"force_refresh": force_refresh, "source_url": source_url}
         if exclude_profiles is not None:
             kwargs["exclude_profiles"] = exclude_profiles
-        return extract_stream_info(tid, **kwargs)
+        res_meta = extract_stream_info(tid, **kwargs)
+        if q_norm != "auto" and isinstance(res_meta, dict):
+            cache_set(_stream_cache, cache_k, res_meta, STREAM_CACHE_TTL)
+        return res_meta
 
 
 def _prefetch_audio_bytes_sync(track_id: str, meta: dict, source_url: str = "") -> None:
@@ -5547,22 +5703,24 @@ def _prefetch_audio_bytes_sync(track_id: str, meta: dict, source_url: str = "") 
 def api_prefetch(track_id: str):
     source_url = request.args.get("url", "")
     meta_only = request.args.get("meta_only") == "1"
-    if hls_cache_get(track_id) is not None:
+    quality = _normalize_audio_quality(request.args.get("q") or _load_ui_settings().get("audio_quality"))
+    ckey = track_id if quality == "auto" else f"{track_id}:q{quality}"
+    if hls_cache_get(ckey) is not None:
         return jsonify({"status": "cached"})
-    if meta_only and cache_get(_stream_cache, track_id) is not None:
+    if meta_only and cache_get(_stream_cache, ckey) is not None:
         return jsonify({"status": "meta_cached"})
 
     with _cache_lock:
-        key = f"{track_id}:{int(meta_only)}"
+        key = f"{ckey}:{int(meta_only)}"
         if key in _audio_prefetch_inflight:
             return jsonify({"status": "inflight"})
         _audio_prefetch_inflight.add(key)
 
     def _job():
         try:
-            meta = _extract_stream_info_hq(track_id, force_refresh=False, source_url=source_url)
+            meta = _extract_stream_info_hq(track_id, force_refresh=False, source_url=source_url, quality=quality)
             if not meta_only:
-                _prefetch_audio_bytes_sync(track_id, meta, source_url)
+                _prefetch_audio_bytes_sync(ckey, meta, source_url)
         except Exception as _exc:
             log.debug("Игнорируемое исключение: %s", _exc)
         finally:
@@ -5578,6 +5736,7 @@ def api_prefetch_batch():
     """Прогревает до 3 ближайших треков очереди: 1-й (full bytes), 2-й и 3-й (meta_only URL)."""
     data = request.get_json(silent=True) or {}
     items = data.get("tracks") or []
+    quality = _normalize_audio_quality(data.get("quality") or _load_ui_settings().get("audio_quality"))
     queued = 0
     for item in items[:3]:
         if not isinstance(item, dict):
@@ -5587,21 +5746,22 @@ def api_prefetch_batch():
             continue
         src_url = str(item.get("url") or "").strip()
         meta_only = bool(item.get("meta_only", True))
-        if hls_cache_get(tid) is not None:
+        ckey = tid if quality == "auto" else f"{tid}:q{quality}"
+        if hls_cache_get(ckey) is not None:
             continue
-        if meta_only and cache_get(_stream_cache, tid) is not None:
+        if meta_only and cache_get(_stream_cache, ckey) is not None:
             continue
-        key = f"{tid}:{int(meta_only)}"
+        key = f"{ckey}:{int(meta_only)}"
         with _cache_lock:
             if key in _audio_prefetch_inflight:
                 continue
             _audio_prefetch_inflight.add(key)
 
-        def _batch_job(t_id=tid, s_url=src_url, m_only=meta_only, k=key):
+        def _batch_job(t_id=tid, c_key=ckey, s_url=src_url, m_only=meta_only, k=key, q_val=quality):
             try:
-                meta = _extract_stream_info_hq(t_id, force_refresh=False, source_url=s_url)
+                meta = _extract_stream_info_hq(t_id, force_refresh=False, source_url=s_url, quality=q_val)
                 if not m_only:
-                    _prefetch_audio_bytes_sync(t_id, meta, s_url)
+                    _prefetch_audio_bytes_sync(c_key, meta, s_url)
             except Exception as _exc:
                 log.debug("batch prefetch (%s): %s", t_id, _exc)
             finally:
@@ -5613,11 +5773,26 @@ def api_prefetch_batch():
     return jsonify({"ok": True, "queued": queued})
 
 
+def _parse_range_bounds(range_header: str | None) -> tuple[int, int | None]:
+    if not range_header:
+        return 0, None
+    m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip(), re.I)
+    if not m:
+        return 0, None
+    s_str, e_str = m.group(1), m.group(2)
+    start_b = int(s_str) if s_str else 0
+    end_b = int(e_str) if e_str else None
+    return start_b, end_b
+
+
 @app.route("/api/stream/<track_id>")
 def api_stream(track_id: str):
     force_refresh = request.args.get("refresh") == "1"
     source_url = request.args.get("url", "")
+    quality = _normalize_audio_quality(request.args.get("q") or _load_ui_settings().get("audio_quality"))
+    cache_key = track_id if quality == "auto" else f"{track_id}:q{quality}"
     range_header = request.headers.get("Range")
+    src_tag = "ym" if track_id.startswith("ym_") else ("sc" if track_id.startswith("sc_") else ("free" if track_id.startswith("free_") else "ytm"))
 
     # Офлайн-приоритет: если трек скачан в отдельную папку offline_music — играем с диска без интернета!
     offline_hit = _get_offline_file_info(track_id)
@@ -5625,22 +5800,25 @@ def api_stream(track_id: str):
         return _serve_file_with_range(offline_hit[0], offline_hit[1], range_header)
 
     if force_refresh:
-        hls_cache_delete(track_id)
+        hls_cache_delete(cache_key)
+        if cache_key != track_id:
+            hls_cache_delete(track_id)
     else:
-        cached_hls = hls_cache_get(track_id)
+        cached_hls = hls_cache_get(cache_key)
         if cached_hls is not None:
             return serve_bytes_with_range(cached_hls[0], cached_hls[1], range_header)
 
     try:
-        meta = _extract_stream_info_hq(track_id, force_refresh=force_refresh, source_url=source_url)
+        meta = _extract_stream_info_hq(track_id, force_refresh=force_refresh, source_url=source_url, quality=quality)
     except Exception as e:
-        meta = _sc_ytdlp_stream_fallback(track_id, source_url) if track_id.startswith("sc_") else None
+        meta = _sc_ytdlp_stream_fallback(track_id, source_url, quality=quality) if track_id.startswith("sc_") else None
         if meta is None:
+            _record_net_diag(track_id, src_tag, "extract", f"Ошибка получения ссылки: {e}", http_code=502)
             log.warning("[stream 502] extract %s: %s", track_id, e)
             return jsonify({"error": f"Не удалось получить поток: {e}"}), 502
 
     if meta.get("is_cached_bytes"):
-        cached_dz = hls_cache_get(track_id)
+        cached_dz = hls_cache_get(cache_key) or hls_cache_get(track_id)
         if cached_dz is not None:
             return serve_bytes_with_range(cached_dz[0], cached_dz[1], range_header)
 
@@ -5655,19 +5833,17 @@ def api_stream(track_id: str):
 
             # Если пользователь мотает в середину ещё не закэшированного трека — собираем целиком для 206 Range
             if not is_hls_from_zero and len(segments) <= 85:
-                lock = get_hls_track_lock(track_id)
+                lock = get_hls_track_lock(cache_key)
                 with lock:
-                    cached_hls = hls_cache_get(track_id) if not force_refresh else None
+                    cached_hls = hls_cache_get(cache_key) if not force_refresh else None
                     if cached_hls is not None:
                         return serve_bytes_with_range(cached_hls[0], cached_hls[1], range_header)
-                    audio_bytes, ctype = assemble_hls_audio(track_id, meta, init_url, segments)
+                    audio_bytes, ctype = assemble_hls_audio(cache_key, meta, init_url, segments)
                     return serve_bytes_with_range(audio_bytes, ctype, range_header)
 
-            # Потоковый старт с 1-го сегмента (~0.4–1с!) + скользящее окно 4 параллельных загрузок впереди
-            # + автосохранение полной песни в кэш для мгновенной перемотки и повтора!
             all_urls = ([init_url] if init_url else []) + segments
             seg_headers = {"User-Agent": HTTP_SESSION.headers["User-Agent"]}
-            first_bytes, first_ct = _download_hls_segment_fast(all_urls[0], seg_headers)
+            first_bytes, first_ct = _download_hls_segment_fast(all_urls[0], seg_headers, track_id=track_id)
             ctype = guess_hls_audio_mime(meta.get("ext", ""), segments[0], first_ct)
             can_cache_hls = len(all_urls) <= 95
 
@@ -5678,7 +5854,7 @@ def api_stream(track_id: str):
                 rest_urls = all_urls[1:]
                 if not rest_urls:
                     if tee_buf:
-                        hls_cache_set(track_id, bytes(tee_buf), ctype)
+                        hls_cache_set(cache_key, bytes(tee_buf), ctype)
                     return
 
                 window = 4
@@ -5687,15 +5863,15 @@ def api_stream(track_id: str):
                     in_flight: deque = deque()
                     next_idx = 0
                     while next_idx < len(rest_urls) and len(in_flight) < window:
-                        in_flight.append(pool.submit(_download_hls_segment_fast, rest_urls[next_idx], seg_headers))
+                        in_flight.append(pool.submit(_download_hls_segment_fast, rest_urls[next_idx], seg_headers, track_id))
                         next_idx += 1
 
                     while in_flight:
                         fut = in_flight.popleft()
                         if next_idx < len(rest_urls):
-                            in_flight.append(pool.submit(_download_hls_segment_fast, rest_urls[next_idx], seg_headers))
+                            in_flight.append(pool.submit(_download_hls_segment_fast, rest_urls[next_idx], seg_headers, track_id))
                             next_idx += 1
-                        seg_data, _seg_ct = fut.result(timeout=18)
+                        seg_data, _seg_ct = fut.result(timeout=20)
                         if not seg_data:
                             continue
                         if tee_buf is not None:
@@ -5708,11 +5884,12 @@ def api_stream(track_id: str):
                 except GeneratorExit:
                     pass
                 except Exception as exc:
+                    _record_net_diag(track_id, src_tag, "hls_stream", f"Обрыв HLS-потока: {exc}")
                     log.debug("HLS fast stream interrupted (%s): %s", track_id, exc)
                 finally:
                     pool.shutdown(wait=False, cancel_futures=True)
                     if completed and tee_buf:
-                        hls_cache_set(track_id, bytes(tee_buf), ctype)
+                        hls_cache_set(cache_key, bytes(tee_buf), ctype)
                         tee_buf.clear()
                     elif tee_buf is not None:
                         tee_buf.clear()
@@ -5720,38 +5897,46 @@ def api_stream(track_id: str):
             return Response(
                 stream_with_context(generate_hls_fast()),
                 status=200,
-                headers={"Content-Type": ctype, "Cache-Control": "no-store"},
+                headers={"Content-Type": ctype, "Cache-Control": "no-store", "X-Rift-Quality": quality},
             )
         except Exception as e:
+            _record_net_diag(track_id, src_tag, "hls", f"Ошибка HLS: {e}", http_code=502)
             log.warning("[stream 502] hls %s: %s", track_id, e)
             return jsonify({"error": f"Ошибка сборки HLS-аудио: {e}"}), 502
 
-    range_header = request.headers.get("Range")
-
-    def build_req_headers(stream_meta: dict) -> dict:
+    def build_req_headers(stream_meta: dict, custom_range: str | None = None) -> dict:
         hdrs = dict(stream_meta.get("headers") or {})
         if "User-Agent" not in hdrs:
             hdrs["User-Agent"] = HTTP_SESSION.headers["User-Agent"]
-        if range_header:
-            hdrs["Range"] = range_header
+        rng_use = custom_range if custom_range is not None else range_header
+        if rng_use:
+            hdrs["Range"] = rng_use
         return hdrs
 
-    def open_upstream(stream_meta: dict):
+    def open_upstream(stream_meta: dict, custom_range: str | None = None):
         return HTTP_SESSION.get(
             stream_meta["url"],
-            headers=build_req_headers(stream_meta),
+            headers=build_req_headers(stream_meta, custom_range),
             stream=True,
-            timeout=(10, 30),
+            timeout=(8, 18),
         )
 
     upstream = None
     is_ytm_track = not track_id.startswith(("ym_", "sc_", "free_"))
     tried_profiles: set[str] = set()
-    max_attempts = 4 if is_ytm_track else 2
+    max_attempts = 4 if is_ytm_track else 3
 
     try:
         for attempt in range(max_attempts):
-            upstream = open_upstream(meta)
+            try:
+                upstream = open_upstream(meta)
+            except Exception as net_exc:
+                if attempt + 1 < max_attempts:
+                    _record_net_diag(track_id, src_tag, "connect", f"Повтор подключения ({attempt + 1}): {net_exc}")
+                    time.sleep(0.35 * (attempt + 1))
+                    continue
+                raise
+
             if upstream.status_code < 400:
                 if is_ytm_track and meta.get("yt_profile"):
                     set_preferred_yt_profile(str(meta["yt_profile"]))
@@ -5762,8 +5947,9 @@ def api_stream(track_id: str):
             upstream.close()
             upstream = None
 
-            can_retry = code in (403, 410) and attempt + 1 < max_attempts
+            can_retry = code in (403, 410, 429, 500, 502, 503, 504) and attempt + 1 < max_attempts
             if not can_retry:
+                _record_net_diag(track_id, src_tag, "upstream", f"Источник вернул HTTP {code}", http_code=code)
                 log.warning(
                     "[stream 502] upstream %s (profile=%s): HTTP %s",
                     track_id,
@@ -5772,6 +5958,7 @@ def api_stream(track_id: str):
                 )
                 return jsonify({"error": f"Источник вернул HTTP {code}"}), 502
 
+            _record_net_diag(track_id, src_tag, "retry", f"HTTP {code} — переподключение ({attempt + 1})", http_code=code)
             log.warning(
                 "[stream retry] %s получил HTTP %s (profile=%s) — пробую другой клиент...",
                 track_id,
@@ -5780,16 +5967,20 @@ def api_stream(track_id: str):
             )
             if prof:
                 tried_profiles.add(prof)
-            cache_delete(_stream_cache, track_id)
-            meta = extract_stream_info(
+            cache_delete(_stream_cache, cache_key)
+            if cache_key != track_id:
+                cache_delete(_stream_cache, track_id)
+            meta = _extract_stream_info_hq(
                 track_id,
                 force_refresh=True,
                 source_url=source_url,
                 exclude_profiles=tried_profiles if is_ytm_track else None,
+                quality=quality,
             )
     except Exception as e:
         if upstream is not None:
             upstream.close()
+        _record_net_diag(track_id, src_tag, "network", f"Сбой сети/VPN: {e}", http_code=502)
         log.warning("[stream 502] network %s: %s", track_id, e)
         return jsonify({"error": f"Ошибка сети при стриминге: {e}"}), 502
 
@@ -5797,7 +5988,10 @@ def api_stream(track_id: str):
         "Content-Type": upstream.headers.get("Content-Type") or meta["content_type"],
         "Accept-Ranges": upstream.headers.get("Accept-Ranges") or "bytes",
         "Cache-Control": "no-store",
+        "X-Rift-Quality": quality,
     }
+    if meta.get("bitrate"):
+        resp_headers["X-Rift-Bitrate"] = str(meta["bitrate"])
     if upstream.headers.get("Content-Length"):
         resp_headers["Content-Length"] = upstream.headers["Content-Length"]
     if upstream.headers.get("Content-Range"):
@@ -5812,33 +6006,110 @@ def api_stream(track_id: str):
         is_full_from_zero
         and (clen_val == 0 or clen_val <= AUDIO_PREFETCH_MAX_BYTES)
     )
+    req_start_byte, req_end_byte = _parse_range_bounds(range_header)
+    cr_hdr = resp_headers.get("Content-Range") or ""
+    m_cr = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", cr_hdr, re.I)
+    if m_cr:
+        req_start_byte = int(m_cr.group(1))
+        req_end_byte = int(m_cr.group(2))
 
     def generate():
+        nonlocal upstream, meta
         tee_buf = bytearray() if can_tee_cache else None
         completed = False
+        sent_bytes = 0
+        resume_attempts = 0
+        cur_up = upstream
+        upstream = None
+        first_chunk_sent = False
+
         try:
-            # Первый чанк 16 КБ — браузер мгновенно начинает декодирование и звук стартует быстрее!
-            it = upstream.iter_content(chunk_size=16384)
-            first = next(it, None)
-            if first:
-                if tee_buf is not None:
-                    tee_buf.extend(first)
-                yield first
-            for chunk in upstream.iter_content(chunk_size=131072):
-                if chunk:
-                    if tee_buf is not None:
-                        if len(tee_buf) + len(chunk) <= AUDIO_PREFETCH_MAX_BYTES:
-                            tee_buf.extend(chunk)
-                        else:
-                            tee_buf = None
-                    yield chunk
-            completed = True
+            while cur_up is not None:
+                stream_broken = False
+                break_reason = ""
+                try:
+                    if not first_chunk_sent:
+                        it = cur_up.iter_content(chunk_size=16384)
+                        first = next(it, None)
+                        if first:
+                            first_chunk_sent = True
+                            sent_bytes += len(first)
+                            if tee_buf is not None:
+                                tee_buf.extend(first)
+                            yield first
+                    for chunk in cur_up.iter_content(chunk_size=65536):
+                        if chunk:
+                            first_chunk_sent = True
+                            sent_bytes += len(chunk)
+                            if tee_buf is not None:
+                                if len(tee_buf) + len(chunk) <= AUDIO_PREFETCH_MAX_BYTES:
+                                    tee_buf.extend(chunk)
+                                else:
+                                    tee_buf = None
+                            yield chunk
+                except GeneratorExit:
+                    return
+                except Exception as exc:
+                    stream_broken = True
+                    break_reason = str(exc)
+                finally:
+                    try:
+                        cur_up.close()
+                    except Exception:
+                        pass
+                    cur_up = None
+
+                if not stream_broken and clen_val > 0 and sent_bytes < clen_val:
+                    stream_broken = True
+                    break_reason = f"Неполная передача ({sent_bytes}/{clen_val} Б)"
+
+                if not stream_broken:
+                    completed = True
+                    break
+
+                if resume_attempts >= 3:
+                    _record_net_diag(track_id, src_tag, "stream_drop", f"Обрыв потока после 3 попыток: {break_reason}")
+                    break
+
+                resume_attempts += 1
+                next_offset = req_start_byte + sent_bytes
+                next_range = f"bytes={next_offset}-{req_end_byte}" if req_end_byte is not None else f"bytes={next_offset}-"
+                _record_net_diag(
+                    track_id,
+                    src_tag,
+                    "resume",
+                    f"Докачка с {next_offset // 1024} КБ (попытка {resume_attempts}/3): {break_reason}",
+                    recovered=True,
+                )
+                time.sleep(0.35 * resume_attempts)
+                try:
+                    reopen = open_upstream(meta, custom_range=next_range)
+                    if reopen.status_code in (403, 410):
+                        reopen.close()
+                        cache_delete(_stream_cache, cache_key)
+                        meta = _extract_stream_info_hq(
+                            track_id, force_refresh=True, source_url=source_url, quality=quality
+                        )
+                        reopen = open_upstream(meta, custom_range=next_range)
+                    if reopen.status_code == 206:
+                        cur_up = reopen
+                        continue
+                    reopen.close()
+                    break
+                except Exception as re_exc:
+                    _record_net_diag(track_id, src_tag, "resume_fail", f"Сбой докачки ({resume_attempts}/3): {re_exc}")
+                    if resume_attempts >= 3:
+                        break
         finally:
-            upstream.close()
+            if cur_up is not None:
+                try:
+                    cur_up.close()
+                except Exception:
+                    pass
             if completed and tee_buf:
                 raw_audio = bytes(tee_buf)
                 tee_buf.clear()
-                hls_cache_set(track_id, raw_audio, ctype_final)
+                hls_cache_set(cache_key, raw_audio, ctype_final)
                 del raw_audio
             elif tee_buf is not None:
                 tee_buf.clear()
