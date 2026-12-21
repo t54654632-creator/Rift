@@ -4439,12 +4439,128 @@ async function runIslandCommandLoop() {
             if (!res.ok) { await new Promise(r => setTimeout(r, 2000)); continue; }
             const data = await res.json();
             for (const item of data.commands || []) {
-                window.riftHandleNativeCommand(item.cmd, item.value != null ? item.value : null);
+                if (item.cmd === 'chatgpt') {
+                    await handleChatGPTRequest(item.value);
+                } else {
+                    window.riftHandleNativeCommand(item.cmd, item.value != null ? item.value : null);
+                }
             }
         } catch (e) {
             await new Promise(r => setTimeout(r, 2000));
         }
     }
+}
+
+// The ChatGPT companion only receives track metadata and player results.
+function chatGPTTrack(track) {
+    if (!track) return null;
+    return { id: String(track.id || ''), title: track.title || '', artist: track.artist || '', album: track.album || '', duration: Number(track.duration || 0) };
+}
+
+async function handleChatGPTRequest(request) {
+    if (!request || Date.now() / 1000 >= request.deadline) return;
+    const value = request.value || {};
+    const current = () => ({ track: chatGPTTrack(getCurrentTrack()), playing: !audio.paused && Boolean(audio.src), position: Number(audio.currentTime || 0), duration: Number.isFinite(audio.duration) ? audio.duration : 0, volume: Math.round(audio.volume * 100), muted: audio.muted, queue_length: state.queue.length, current_index: state.currentIndex });
+    const checkDeadline = () => { if (Date.now() / 1000 >= request.deadline) throw new Error('Request expired before completion'); };
+    async function localApi(path, body) {
+        checkDeadline();
+        const options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+        const response = await fetch(path, options);
+        const data = await response.json();
+        if (!response.ok || data.error) throw new Error('Rift could not complete the library request');
+        return data;
+    }
+    const playlistId = () => {
+        if (!Number.isSafeInteger(value.playlist_id) || value.playlist_id < 1) throw new Error('Invalid playlist identifier');
+        return value.playlist_id;
+    };
+    const page = (items) => {
+        const offset = Number.isSafeInteger(value.offset) && value.offset >= 0 ? value.offset : 0;
+        const limit = Number.isSafeInteger(value.limit) ? Math.min(50, Math.max(1, value.limit)) : 20;
+        return { total: items.length, offset, items: items.slice(offset, offset + limit) };
+    };
+    let result;
+    try {
+        switch (request.action) {
+            case 'status': result = current(); break;
+            case 'queue': result = { ...page(state.queue.map(chatGPTTrack)), current_index: state.currentIndex }; break;
+            case 'list_playlists': {
+                const library = await localApi('/api/library');
+                result = page((library.playlists || []).map(p => ({ id: p.id, name: p.name, description: p.description, track_count: p.track_count })));
+                break;
+            }
+            case 'get_playlist': {
+                const playlist = await localApi(`/api/playlists/${playlistId()}`);
+                result = { id: playlist.id, name: playlist.name, description: playlist.description, ...page((playlist.tracks || []).map(chatGPTTrack)) };
+                break;
+            }
+            case 'create_playlist': {
+                const name = typeof value.name === 'string' ? value.name.trim() : '';
+                const description = typeof value.description === 'string' ? value.description.trim() : '';
+                if (!name || name.length > 80 || description.length > 240) throw new Error('Invalid playlist name or description');
+                const playlist = await localApi('/api/playlists', { name, description });
+                result = { id: playlist.id, name: playlist.name, description: playlist.description, track_count: playlist.track_count };
+                fetchLibrary();
+                break;
+            }
+            case 'add_current_to_playlist': {
+                const track = getCurrentTrack();
+                if (!track) throw new Error('No current track');
+                await localApi(`/api/playlists/${playlistId()}/tracks`, { track });
+                result = { playlist_id: value.playlist_id, track: chatGPTTrack(track), saved: true };
+                fetchLibrary();
+                break;
+            }
+            case 'play_playlist':
+            case 'queue_playlist': {
+                const pl = await localApi(`/api/playlists/${playlistId()}`);
+                checkDeadline();
+                if (!Array.isArray(pl.tracks) || !pl.tracks.length) throw new Error('Playlist is empty');
+                if (request.action === 'play_playlist') {
+                    playQueue(pl.tracks, 0);
+                } else {
+                    state.queue = state.queue.concat(pl.tracks.map(t => ({ ...t })));
+                    if (state.shuffle) rebuildShuffleBag();
+                    if (state.drawerMode === 'queue') renderQueueDrawer();
+                }
+                result = { accepted: true, playlist_id: pl.id, name: pl.name, track_count: pl.tracks.length, ...current() };
+                break;
+            }
+            case 'play_queue_item': {
+                const track = state.queue[value.index];
+                if (!Number.isSafeInteger(value.index) || value.index < 0 || !track || String(track.id) !== value.track_id) throw new Error('Queue changed; read it again');
+                playIndex(value.index);
+                result = { accepted: true, ...current() };
+                break;
+            }
+            case 'play':
+                if (!audio.src) {
+                    if (!state.queue.length) throw new Error('The playback queue is empty');
+                    playIndex(Math.max(0, state.currentIndex));
+                } else if (audio.paused) window.riftHandleNativeCommand('play');
+                result = { accepted: true, ...current() }; break;
+            case 'pause':
+                window.riftHandleNativeCommand('pause');
+                result = { accepted: true, ...current() }; break;
+            case 'next':
+            case 'prev':
+                if (!state.queue.length) throw new Error('The playback queue is empty');
+                window.riftHandleNativeCommand(request.action);
+                result = { accepted: true, ...current() }; break;
+            case 'volume':
+                if (!Number.isInteger(value.percent) || value.percent < 0 || value.percent > 100) throw new Error('Volume must be 0–100');
+                window.riftHandleNativeCommand('volume', value.percent / 100);
+                result = { accepted: true, ...current() }; break;
+            case 'seek':
+                if (!Number.isFinite(value.seconds) || value.seconds < 0 || !Number.isFinite(audio.duration) || value.seconds > audio.duration) throw new Error('Seek position is unavailable');
+                window.riftHandleNativeCommand('seek', value.seconds);
+                result = { accepted: true, ...current() }; break;
+            default: throw new Error('Unsupported request');
+        }
+    } catch (error) {
+        result = { error: error.message || 'Player action failed' };
+    }
+    await fetch('/api/chatgpt/result', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: request.id, result }) }).catch(() => {});
 }
 
 async function toggleDesktopIsland() {

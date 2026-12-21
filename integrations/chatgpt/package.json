@@ -1,0 +1,20 @@
+{
+  "name": "rift-chatgpt",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "bridge": "node src/bridge.mjs",
+    "local": "node src/local.mjs",
+    "test": "node --test test/*.test.mjs",
+    "package-plugin": "node src/package-plugin.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "express": "^5.1.0",
+    "jose": "^6.1.0",
+    "zod": "^3.25.0"
+  }
+}

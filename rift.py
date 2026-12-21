@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
@@ -205,6 +206,57 @@ _player_live_state: dict = {
     "updated_at": 0.0,
 }
 _player_cmd_queue: deque = deque(maxlen=40)
+_chatgpt_pending: dict = {}
+
+
+def _chatgpt_loopback() -> bool:
+    origin = request.headers.get("Origin")
+    return (
+        request.remote_addr == "127.0.0.1"
+        and request.host.split(":", 1)[0] == "127.0.0.1"
+        and (not origin or origin == f"http://{request.host}")
+        and request.is_json
+        and (request.content_length or 0) <= 128 * 1024
+    )
+
+
+@app.post("/api/chatgpt/request")
+def api_chatgpt_request():
+    """Send a bounded request to the active player and wait for its result."""
+    if not _chatgpt_loopback():
+        return jsonify(error="Local Rift connection required"), 403
+    data = request.get_json(silent=True)
+    allowed = {"status", "queue", "play", "pause", "next", "prev", "volume", "seek", "play_playlist", "queue_playlist", "play_queue_item", "list_playlists", "get_playlist", "create_playlist", "add_current_to_playlist"}
+    if not isinstance(data, dict) or not isinstance(data.get("action"), str) or data["action"] not in allowed:
+        return jsonify(error="Unsupported player action"), 400
+    rid = uuid.uuid4().hex
+    deadline = time.time() + 8
+    with _cmd_cond:
+        if len(_chatgpt_pending) >= 3 or len(_player_cmd_queue) >= 35:
+            return jsonify(error="Rift is busy; try again"), 429
+        _chatgpt_pending[rid] = None
+        _player_cmd_queue.append({"cmd": "chatgpt", "value": {"id": rid, "deadline": deadline, **{k: data[k] for k in ("action", "value") if k in data}}})
+        _cmd_cond.notify_all()
+        _cmd_cond.wait_for(lambda: _chatgpt_pending.get(rid) is not None, timeout=8)
+        result = _chatgpt_pending.pop(rid, None)
+    if result is None:
+        return jsonify(error="Player did not respond; check Rift before retrying"), 504
+    return jsonify(result)
+
+
+@app.post("/api/chatgpt/result")
+def api_chatgpt_result():
+    if not _chatgpt_loopback():
+        return jsonify(error="Local Rift connection required"), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not isinstance(data.get("result"), dict):
+        return jsonify(error="Invalid player result"), 400
+    with _cmd_cond:
+        if data["id"] not in _chatgpt_pending:
+            return jsonify(error="Expired request"), 404
+        _chatgpt_pending[data["id"]] = data["result"]
+        _cmd_cond.notify_all()
+    return jsonify(ok=True)
 
 
 def set_desktop_theme_hook(cb) -> None:
