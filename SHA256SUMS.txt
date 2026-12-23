@@ -1,0 +1,2 @@
+6feef979a185d36a328bfa914b8857ce4d2dd9c2648f04bba2c0e22bb52e0a30  Rift-Rust-Windows-x64.rar
+d2e8e6f3aa42db3c67016ed99e5def2d841f6c4d84f8e52040303918a0dec3da  Rift-VPN-android-arm64.apk

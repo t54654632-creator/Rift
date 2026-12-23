@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Rift" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/rift_black</item>
+        <item name="android:statusBarColor">@color/rift_black</item>
+        <item name="android:navigationBarColor">@color/rift_black</item>
+        <item name="android:colorPrimary">@color/rift_accent</item>
+        <item name="android:colorAccent">@color/rift_accent</item>
+    </style>
+</resources>

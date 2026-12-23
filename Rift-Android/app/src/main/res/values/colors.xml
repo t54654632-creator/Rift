@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="rift_black">#000000</color>
+    <color name="rift_accent">#00F5D4</color>
+    <color name="rift_text">#F3F5F8</color>
+    <color name="rift_sub">#8F95A8</color>
+</resources>
