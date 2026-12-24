@@ -11,6 +11,49 @@ use wry::{
     MemoryUsageLevel, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
+// Beta 1 left a misdecoded description in the per-user Windows shell cache.
+// Only migrate this executable's exact legacy value, preserving custom names.
+pub fn repair_cached_name(exe: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Registry::*;
+    let key = windows_sys::core::w!(
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"
+    );
+    let name: Vec<_> = exe
+        .as_os_str()
+        .encode_wide()
+        .chain(".FriendlyAppName\0".encode_utf16())
+        .collect();
+    let mut value = [0u16; 32];
+    let mut bytes = size_of_val(&value) as u32;
+    unsafe {
+        if RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            value.as_mut_ptr().cast(),
+            &mut bytes,
+        ) == 0
+            && value[..bytes as usize / 2]
+                .iter()
+                .copied()
+                .eq("Rift \u{e2}\u{20ac}\u{a2} Rust\0".encode_utf16())
+        {
+            let fixed: Vec<_> = "Rift\0".encode_utf16().collect();
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key,
+                name.as_ptr(),
+                REG_SZ,
+                fixed.as_ptr().cast(),
+                size_of_val(&fixed[..]) as u32,
+            );
+        }
+    }
+}
+
 pub fn show(ev: EventLoop<String>, app: Arc<App>, base: &str) -> Result<()> {
     let smoke = std::env::args().nth(1).as_deref() == Some("--smoke");
     let main = WindowBuilder::new()
@@ -39,7 +82,6 @@ pub fn show(ev: EventLoop<String>, app: Arc<App>, base: &str) -> Result<()> {
         (width - island::WIDTH as f64) / 2.,
         12.,
     ));
-    island::setup(&mini);
     let mut island = island::Island::default();
     let mut context = WebContext::new(Some(app.dir.join("webview")));
     let proxy = ev.create_proxy();
@@ -121,17 +163,15 @@ pub fn show(ev: EventLoop<String>, app: Arc<App>, base: &str) -> Result<()> {
                 "maximize" => main.set_maximized(!main.is_maximized()),
                 "close" => *flow = ControlFlow::Exit,
                 "show" => {
-                    island::setup(&mini);
-                    if !smoke {
-                        mini.set_visible(true);
-                    }
-                    island.paint(&mini, &app, smoke);
-                    if !smoke {
+                    if !island.show(&mini, &app, smoke) {
+                        *app.visible.lock().unwrap() = false;
+                        let _ = web.evaluate_script("window.riftSetIsland?.(false);toast('Не удалось показать островок', true)");
+                    } else if !smoke {
                         let _ = web.evaluate_script("window.riftSetIsland?.(true)");
                     }
                 }
                 "hide" => {
-                    mini.set_visible(false);
+                    island::hide(&mini);
                     *app.visible.lock().unwrap() = false;
                     let _ = web.evaluate_script("window.riftSetIsland?.(false)");
                 }

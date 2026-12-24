@@ -1,8 +1,8 @@
 # Rift для Windows и Android
 
-Пробная версия 8.2.26 beta 2 для Windows. Сборка Android осталась прежней. Ветка `rust-desktop-android-vpn`.
+Пробная версия 8.2.26 beta 3 для Windows. Исправлены белое окно островка и старое имя в кэше Windows. Сборка Android осталась прежней. Ветка `rust-desktop-android-vpn`.
 
-[Windows x64 · RAR](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.2/Rift-Rust-Windows-x64.rar) · [Android ARM64 · APK](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.2/Rift-VPN-android-arm64.apk) · [Контрольные суммы](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.2/SHA256SUMS.txt)
+[Windows x64 · RAR](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.3/Rift-Rust-Windows-x64.rar) · [Android ARM64 · APK](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.3/Rift-VPN-android-arm64.apk) · [Контрольные суммы](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.3/SHA256SUMS.txt)
 
 Для экономии оперативной памяти распакуйте весь архив и запустите **Rift-Lite.exe**. Он работает через Windows MediaPlayer и собственное окно на Rust без процессов WebView2. Введите запрос с клавиатуры и нажмите Enter. В **Rift.exe** доступен полный интерфейс с эквалайзером, плейлистами, текстами и нативным мини-плеером. Оба режима используют одну новую медиатеку. Закройте один режим перед запуском другого.
 

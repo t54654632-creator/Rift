@@ -351,7 +351,12 @@ fn render(st: &V, art: &[u32], expanded: bool, scale: f64) -> Option<Surface> {
     }
     Some(dst)
 }
-pub fn setup(w: &Window) {
+pub fn hide(w: &Window) {
+    unsafe {
+        ShowWindow(w.hwnd() as _, SW_HIDE);
+    }
+}
+fn setup(w: &Window) {
     let hwnd = w.hwnd() as _;
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
@@ -405,7 +410,28 @@ impl Island {
             self.cover = p
         }
     }
+    // Tao set_visible rewrites GWL_EXSTYLE, removing WS_EX_LAYERED. Present
+    // the first frame while hidden, then reveal it without stealing focus.
+    pub fn show(&self, w: &Window, a: &App, smoke: bool) -> bool {
+        setup(w);
+        if !self.present(w, a, smoke) {
+            hide(w);
+            return false;
+        }
+        if !smoke {
+            unsafe {
+                ShowWindow(w.hwnd() as _, SW_SHOWNOACTIVATE);
+            }
+        }
+        true
+    }
     pub fn paint(&self, w: &Window, a: &App, smoke: bool) {
+        if !self.present(w, a, smoke) {
+            setup(w);
+            self.present(w, a, smoke);
+        }
+    }
+    fn present(&self, w: &Window, a: &App, smoke: bool) -> bool {
         let st = a.state.lock().unwrap().clone();
         let art = if self.cover_id == s(&st, "id") {
             &self.cover[..]
@@ -444,7 +470,9 @@ impl Island {
                     }
                 }
             }
+            return ok != 0;
         }
+        false
     }
     pub fn hit(&self) -> &'static str {
         let (x, y) = self.cursor;

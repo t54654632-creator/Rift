@@ -399,6 +399,7 @@ changed:Condvar::new(),queued:Condvar::new(),share:Mutex::default(),settings:Mut
         });
     }
     if let Some(ev) = ev {
+        desktop::repair_cached_name(&exe);
         if exe
             .file_stem()
             .is_some_and(|n| n.to_string_lossy().to_lowercase().contains("lite"))
