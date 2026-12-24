@@ -9,7 +9,7 @@ fn main() {
     }
     r.set_icon("rift_icon.ico")
         .set("ProductName", "Rift")
-        .set("FileDescription", "Rift • Rust")
+        .set("FileDescription", "Rift")
         .compile()
         .unwrap();
 }

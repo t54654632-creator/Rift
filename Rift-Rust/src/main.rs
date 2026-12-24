@@ -18,10 +18,12 @@ use tiny_http::{Header, Request, Response, ResponseBox, Server, StatusCode};
 use url::Url;
 mod connect;
 mod desktop;
+mod island;
 mod library;
 mod lite;
 mod media;
 mod online;
+mod recommend;
 type Reply = Result<ResponseBox>;
 fn now() -> f64 {
     SystemTime::now()
@@ -69,6 +71,7 @@ fn save(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 struct App {
+    last_feed: Mutex<std::collections::VecDeque<Vec<String>>>,
     dir: PathBuf,
     db: Mutex<rusqlite::Connection>,
     client: Client,
@@ -365,7 +368,8 @@ fn run() -> Result<()> {
     let host = server.server_addr().to_string();
     let ev =
         (!headless).then(|| tao::event_loop::EventLoopBuilder::<String>::with_user_event().build());
-    let app = Arc::new(App{
+    let app = Arc::new(App {
+        last_feed:Mutex::default(),
 db:Mutex::new(library::open(&dir)?),dir:dir.clone(),
 client:Client::builder().user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36").timeout(Duration::from_secs(12)).connect_timeout(Duration::from_secs(5)).build()?,
 view:ev.as_ref().map(|x|x.create_proxy()),visible:Mutex::default(),state:Mutex::new(json!({"ver":0})),commands:Mutex::default(),

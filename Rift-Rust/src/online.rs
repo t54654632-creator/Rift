@@ -158,7 +158,7 @@ fn yt(a: &App, op: &str, mut body: V) -> Result<V> {
     let r: V = response.error_for_status()?.json()?;
     Ok(yt_list(&r))
 }
-fn search_yt(a: &App, query: &str, tab: &str) -> Result<V> {
+pub(crate) fn search_yt(a: &App, query: &str, tab: &str) -> Result<V> {
     let params = match tab {
         "artists" => "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D",
         "albums" => "EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D",
@@ -253,7 +253,7 @@ fn sc(a: &App, query: &str) -> Result<V> {
     }
     extract(&format!("scsearch15:{query}"), 15, true)
 }
-fn ym(a: &App, path: &str, pairs: &[(&str, &str)]) -> Result<V> {
+pub(crate) fn ym(a: &App, path: &str, pairs: &[(&str, &str)]) -> Result<V> {
     let token = a.token();
     ensure!(!token.is_empty(), "Подключите Яндекс Музыку в настройках");
     let v: V = a
@@ -277,7 +277,7 @@ fn cover(v: &V) -> String {
     }
     format!("https://{}", u.replace("%%", "400x400"))
 }
-fn ym_tracks(v: &V) -> Vec<V> {
+pub(crate) fn ym_tracks(v: &V) -> Vec<V> {
     arr(v).iter().filter_map(|x|{
  let t=x.get("track").unwrap_or(x);let id=val(&t["id"]);if id.is_empty(){return None}
  let album=&t["albums"][0];let aid=val(&album["id"]);
@@ -396,15 +396,11 @@ fn ym_api(a: &App, p: &[&str], b: &V, q: &V) -> Result<V> {
                 json!({"title":pl["title"],"description":pl["description"],"cover":cover(&pl),"total":pl["trackCount"],"tracks":ym_tracks(&pl["tracks"])}),
             )
         }
-        ["ym", "wave"] | ["ym", "station", _] => {
-            let st = p.get(2).copied().unwrap_or_else(|| s(q, "station"));
-            let st = if st.is_empty() { "user:onyourwave" } else { st };
-            let v = ym(
-                a,
-                &format!("rotor/station/{st}/tracks"),
-                &[("settings2", "true")],
-            )?;
-            Ok(json!({"tracks":ym_tracks(&v["sequence"]),"source":"ym"}))
+        ["ym", "wave"] => recommend::feed(a, q, false),
+        ["ym", "station", id] => {
+            let mut query = q.clone();
+            query["station"] = json!(id);
+            recommend::feed(a, &query, false)
         }
         _ => {
             let v = ym(a, "landing3/chart/world", &[])?;
@@ -530,65 +526,6 @@ fn detail(a: &App, kind: &str, id: &str, q: &V) -> Result<V> {
     }
     Ok(out)
 }
-fn mix(a: &App, q: &V, taste: bool) -> Result<V> {
-    let mut query = [s(q, "artist"), s(q, "q"), s(q, "title")]
-        .into_iter()
-        .find(|x| !x.is_empty())
-        .unwrap_or("")
-        .to_string();
-    let (seeds, mut fallback, dislike) = {
-        let db = a.db.lock().unwrap();
-        (
-            library::rows(
-                &db,
-                "SELECT artist_display AS artist FROM taste_signals GROUP BY artist_norm HAVING SUM(score)>0 ORDER BY SUM(score) DESC LIMIT 8",
-                [],
-            )?,
-            library::rows(
-                &db,
-                "SELECT * FROM tracks WHERE id IN (SELECT track_id FROM likes UNION SELECT track_id FROM history) ORDER BY random() LIMIT 30",
-                [],
-            )?,
-            library::rows(&db, "SELECT track_id FROM dislikes", [])?,
-        )
-    };
-    if query.is_empty() {
-        let idx = (now() as usize) % seeds.len().max(1);
-        if let Some(t) = seeds.get(idx).or(fallback.first()) {
-            query = s(t, "artist").into()
-        }
-    }
-    if query.is_empty() && taste {
-        return Ok(json!({"tracks":[]}));
-    }
-    if query.is_empty() {
-        query = "top global hits".into()
-    }
-    let mut tracks = vec![];
-    if !a.token().is_empty()
-        && let Ok(v) = ym_search(a, &query)
-    {
-        tracks.extend_from_slice(arr(&v["tracks"]))
-    }
-    if let Ok(v) = search_yt(a, &query, "tracks") {
-        tracks.extend_from_slice(arr(&v["tracks"]))
-    }
-    if !tracks.is_empty() {
-        let n = now() as usize % tracks.len();
-        tracks.rotate_left(n)
-    }
-    tracks.append(&mut fallback);
-    unique(&mut tracks);
-    let mut excluded = s(q, "exclude")
-        .split(',')
-        .collect::<std::collections::HashSet<_>>();
-    excluded.extend(dislike.iter().map(|x| s(x, "track_id")));
-    excluded.insert(s(q, "track_id"));
-    excluded.insert(s(q, "seed"));
-    tracks.retain(|t| !excluded.contains(s(t, "id")));
-    tracks.truncate(s(q, "limit").parse::<usize>().unwrap_or(24).min(60));
-    Ok(json!({"tracks":tracks,"source":"ytm","seeds":seeds}))
-}
 fn lyrics(a: &App, q: &V) -> Result<V> {
     let custom = s(q, "custom_q");
     let url = "https://lrclib.net/api";
@@ -641,7 +578,7 @@ pub fn api(a: &App, p: &[&str], b: &V, q: &V) -> Result<V> {
         }
         ["ym", ..] => ym_api(a, p, b, q),
         ["album" | "artist", id] => detail(a, p[0], id, q),
-        ["wave", ..] | ["taste", "for_you"] => mix(a, q, p[0] == "taste"),
+        ["wave", ..] | ["taste", "for_you"] => recommend::feed(a, q, p[0] == "taste"),
         ["lyrics", _] => lyrics(a, q),
         ["track", "stats", id] => {
             let mut v = if let Some(ym_id) = id.strip_prefix("ym_") {

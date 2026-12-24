@@ -1,6 +1,6 @@
 [package]
 name = "rift-rust"
-version = "8.2.26-beta.1"
+version = "8.2.26-beta.2"
 edition = "2024"
 license = "MIT"
 

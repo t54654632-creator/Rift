@@ -38,6 +38,12 @@ function coverImgSrc(url, trackId = '', entityType = '', entityId = '') {
     return u;
 }
 
+// The native island reads these pixels through a same-origin canvas.
+function nowPlayingCover(url) {
+    return /^https:\/\/([^/]+\.)?(yandex\.net|yandex\.ru|sndcdn\.com|scdn\.co|mzstatic\.com|last\.fm|lastfm\.freetls\.fastly\.net)\//i.test(url)
+        ? '/api/img_proxy?url=' + encodeURIComponent(url) : url;
+}
+
 window.riftImgErr = function (img) {
     if (!img || img.dataset.riftFb === '2') return;
     const raw = img.dataset.rawSrc || img.getAttribute('src') || '';
@@ -644,7 +650,7 @@ async function playIndex(idx, isRetry = false) {
             el.dataset.riftFb = '';
             el.dataset.rawSrc = track.cover || '';
             el.dataset.tid = track.id || '';
-            el.src = cover;
+            el.src = id === 'np-cover' ? nowPlayingCover(cover) : cover;
         }
     });
     if (!isRetry) animateCoverSwap();
@@ -965,6 +971,7 @@ audio.addEventListener('pause', () => {
     stopSmoothProgressLoop();
 });
 audio.addEventListener('timeupdate', () => {
+    if (islandVisible) pushPlayerStateToIsland();
     const cur = audio.currentTime || 0;
     const dur = audio.duration || 0;
     const t = getCurrentTrack();
@@ -1442,7 +1449,7 @@ function applyAndLaunchTunedWave() {
     closeModal('modal-wave-tuner');
     state.tasteMixDirty = true;
     launchSmartWave();
-    if (state.view === 'home') loadTasteMixSection(true);
+    if (state.view === 'home') renderHomeView();
 }
 
 function quickLaunchWavePreset(patch) {
@@ -1458,7 +1465,9 @@ function launchSmartWave() {
     else launchWave();
 }
 
+let waveRequest=0;
 async function launchYmWave() {
+    const revision=++waveRequest;
     const ws = state.waveSettings;
     const label = describeWaveSettings();
     toast(`Запускаю «${label}»...`);
@@ -1471,8 +1480,10 @@ async function launchYmWave() {
             limit: String(state.batchSize),
             exclude: getExcludeCsv(),
         });
+        params.set('apply','1');
         const res = await fetch(`/api/ym/wave?${params.toString()}`);
         const data = await res.json();
+        if (revision !== waveRequest) return;
         if (data.tracks && data.tracks.length) {
             state.activeWave = {
                 mode: 'station',
@@ -1483,7 +1494,7 @@ async function launchYmWave() {
                 artistId: '',
             };
             playQueue(data.tracks, 0, 'ym', true);
-            toast(`${label} · ${data.tracks.length} свежих треков`);
+            toast(`${data.reason || label} · ${data.tracks.length} треков`);
         } else {
             toast(data.error || 'Не удалось запустить Мою волну ЯМ', true);
         }
@@ -1718,6 +1729,7 @@ async function appendWaveTracks(seedTrack, autoPlayNext = false, batchLimit = 10
                 }).toString()}`);
             }
 
+            if (state.ymEnabled && (aw.mode === 'station' || state.waveSource === 'ym')) return Array.from(new Set(urls));
             // Фолбэк 2: YTM-волна по последнему треку (работает всегда без токена!)
             const ytmParams = new URLSearchParams({
                 diversity: ws.diversity || 'default', mood_energy: ws.mood_energy || 'all',
@@ -2162,6 +2174,7 @@ async function toggleLikeTrack(track, btnEl = null) {
             body: JSON.stringify({ track }),
         });
         const data = await res.json();
+        state.tasteMixDirty = true;
         if (data.liked) {
             state.likedSet.add(track.id);
             state.dislikedSet.delete(track.id);
@@ -2185,6 +2198,7 @@ async function toggleLikeTrack(track, btnEl = null) {
         pushPlayerStateToIsland(true);
         await fetchLibrary();
         if (state.view === 'likes') renderLikesView();
+        if (state.view === 'home' && state.waveSettings.diversity === 'favorite') loadTasteMixSection();
     } catch (e) { toast('Не удалось обновить лайк', true); }
 }
 
@@ -2199,6 +2213,7 @@ async function toggleDislikeTrack(track, btnEl = null) {
             body: JSON.stringify({ track }),
         });
         const data = await res.json();
+        state.tasteMixDirty = true;
         if (data.disliked) {
             state.dislikedSet.add(track.id);
             state.likedSet.delete(track.id);
@@ -2217,6 +2232,7 @@ async function toggleDislikeTrack(track, btnEl = null) {
         syncTrackRowVoteButtons(track.id);
         updateLikeIcons();
         pushPlayerStateToIsland(true);
+        if (state.view === 'home') loadTasteMixSection();
         // Если дизлайкнули текущий играющий трек — мгновенно перелистываем!
         if (data.disliked && getCurrentTrack()?.id === track.id) {
             nextTrack();
@@ -2728,7 +2744,9 @@ async function renderHomeView() {
 }
 
 
+let tasteRevision=0;
 async function loadTasteMixSection(refresh = false) {
+    const revision = ++tasteRevision;
     const box = document.getElementById('taste-mix-box');
     if (!box) return;
     const needFetch = refresh || !state.tasteMix || !state.tasteMix.tracks?.length || state.tasteMixDirty;
@@ -2738,6 +2756,8 @@ async function loadTasteMixSection(refresh = false) {
     if (needFetch) {
         try {
             const tp = new URLSearchParams({
+                station: state.waveSettings.station || 'user:onyourwave',
+                exclude: getCurrentTrack()?.id || '',
                 diversity: state.waveSettings.diversity || 'default',
                 mood_energy: state.waveSettings.mood_energy || 'all',
                 language: state.waveSettings.language || 'any',
@@ -2745,35 +2765,32 @@ async function loadTasteMixSection(refresh = false) {
             if (refresh) tp.set('refresh', '1');
             const r = await fetch(`/api/taste/for_you?${tp.toString()}`);
             const fetched = await r.json();
-            if (fetched && Array.isArray(fetched.tracks) && fetched.tracks.length) {
-                state.tasteMix = fetched;
-                state.tasteMixTracks = fetched.tracks.slice();
-                state.tasteMixDirty = false;
-            } else if (!state.tasteMix) {
-                state.tasteMix = fetched || { tracks: [] };
-                state.tasteMixTracks = [];
-                state.tasteMixDirty = false;
-            }
+            if (revision !== tasteRevision || !box.isConnected) return;
+            if (!r.ok) throw new Error(fetched.error || 'Ошибка рекомендаций');
+            state.tasteMix = fetched;
+            state.tasteMixTracks = Array.isArray(fetched.tracks) ? fetched.tracks.slice() : [];
+            state.tasteMixDirty = false;
         } catch (e) {
-            if (!state.tasteMixTracks.length) {
-                box.innerHTML = '';
-                return;
-            }
+            if (revision !== tasteRevision || !box.isConnected) return;
+            state.tasteMix = { tracks: [], error: 'Подборка недоступна. Попробуйте обновить её.' };
+            state.tasteMixTracks = [];
+            state.tasteMixDirty = true;
         }
     }
-    if (state.view !== 'home') return;
+    if (state.view !== 'home' || revision !== tasteRevision) return;
     const tm = state.tasteMix;
     const tracks = (tm && tm.tracks && tm.tracks.length) ? tm.tracks : state.tasteMixTracks;
     state.tasteMixTracks = tracks.slice();
     if (tracks.length) registerTrackList(tracks, 'taste_home');
+    else delete state.trackLists.taste_home;
     if (!tracks.length) {
         box.innerHTML = `
             <div class="section-head">
                 <div>
                     <h2 class="section-title">Под твой вайб</h2>
-                    <div class="section-sub">Послушай 1–2 трека или включи Волну — Rift сразу подстроится под твой вкус</div>
+                    <div class="section-sub">${esc(tm?.error || 'Поставьте лайк или запустите волну, чтобы собрать подборку.')}</div>
                 </div>
-                <button class="btn-primary" onclick="launchSmartWave()">▶ Настроить вайб</button>
+                <button class="btn-primary" onclick="loadTasteMixSection(true)">Обновить</button>
             </div>
         `;
         return;
@@ -4353,11 +4370,35 @@ function desktopWinAction(action) {
 // ==============================================================================
 
 let _lastIslandPush = 0;
+let islandVisible = false;
+function sendIslandCover() {
+    const img = document.getElementById('np-cover');
+    const t = getCurrentTrack();
+    if (!islandVisible || !window.ipc || !t || !img?.naturalWidth || !img.complete || img.dataset.tid !== String(t.id)) return;
+    try {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 64;
+        const ctx = canvas.getContext('2d',{willReadFrequently:true});
+        ctx.drawImage(img, 0, 0, 64, 64);
+        const pixels = ctx.getImageData(0,0,64,64).data;
+        const hex = '0123456789abcdef';
+        let rgb = '';
+        for (let i=0; i<pixels.length; i++) {
+            if (i%4 !== 3) rgb += hex[pixels[i] >> 4] + hex[pixels[i] & 15];
+        }
+        window.ipc.postMessage('cover:'+t.id+'|'+rgb);
+    } catch (e) { /* Artwork outside this origin cannot be read. */ }
+}
+document.getElementById('np-cover')?.addEventListener('load',sendIslandCover);
+window.riftSetIsland = visible => {
+    islandVisible = visible;
+    document.getElementById('btn-island-toggle')?.classList.toggle('island-on', visible);
+    if (visible) { sendIslandCover(); pushPlayerStateToIsland(true); }
+};
 
 function pushPlayerStateToIsland(force = false) {
     const now = Date.now();
-    // В обычном воспроизведении отправляем не чаще раза в 5 сек (островок сам тикает локально!)
-    if (!force && now - _lastIslandPush < 5000) return;
+    if (!force && now - _lastIslandPush < (islandVisible ? 900 : 5000)) return;
     _lastIslandPush = now;
     const t = getCurrentTrack();
     const payload = {
@@ -5617,7 +5658,7 @@ function refreshAfterCoverChange(etype, eid) {
         const resolved = coverImgSrc(cur.cover, cur.id);
         ['np-cover', 'fs-cover', 'stage-cover'].forEach(id => {
             const el = document.getElementById(id);
-            if (el) { el.dataset.riftFb = ''; el.src = resolved; }
+            if (el) { el.dataset.riftFb = ''; el.src = id === 'np-cover' ? nowPlayingCover(resolved) : resolved; }
         });
         extractDominantColor(resolved);
         pushPlayerStateToIsland(true);
