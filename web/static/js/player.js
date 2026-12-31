@@ -2475,6 +2475,12 @@ async function importLibraryFile(e) {
     if (!file) return;
     try {
         const json = JSON.parse(await file.text());
+        if (!isAndroidApp && window.RiftSpotify && (json.playlists?.some?.(p=>Array.isArray(p?.items)) ||
+            json.tracks?.some?.(t=>t?.uri?.startsWith?.('spotify:') || t?.trackUri?.startsWith?.('spotify:')) ||
+            json.albums?.some?.(a=>a?.uri?.startsWith?.('spotify:')))) {
+            RiftSpotify.fromFile(file);
+            return;
+        }
         const res = await fetch('/api/library/import', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2850,6 +2856,12 @@ function setSearchTab(tab) {
 
 async function runSearch() {
     const q = state.searchQuery;
+    if (!isAndroidApp && window.RiftSpotify?.accepts(q)) {
+        clearSearch();
+        navigate('library');
+        RiftSpotify.launch(q);
+        return;
+    }
     const tab = state.searchTab;
     renderSearchShell(true);
     try {
@@ -3135,6 +3147,7 @@ function renderLibraryView() {
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn-primary" onclick="openCreatePlaylistModal()">+ Плейлист</button>
                 <button class="btn-ghost" onclick="openImportUrlModal()">По ссылке</button>
+                ${!isAndroidApp ? '<button class="btn-ghost" style="border-color:#39b982" onclick="RiftSpotify.launch()">Из Spotify</button>' : ''}
                 <button class="btn-ghost" onclick="exportLibrary()">Экспорт</button>
                 <button class="btn-ghost" onclick="document.getElementById('import-file').click()">Импорт</button>
             </div>
@@ -5052,6 +5065,11 @@ async function submitImportPlaylistUrl() {
     const name = (document.getElementById('import-url-name')?.value || '').trim();
     if (!url) {
         toast('Вставь ссылку на плейлист', true);
+        return;
+    }
+    if (!isAndroidApp && window.RiftSpotify?.accepts(url)) {
+        closeModal('modal-import-url');
+        RiftSpotify.launch(url,name);
         return;
     }
     const btn = document.getElementById('btn-import-url-go');

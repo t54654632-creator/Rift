@@ -24,6 +24,7 @@ mod lite;
 mod media;
 mod online;
 mod recommend;
+mod spotify;
 type Reply = Result<ResponseBox>;
 fn now() -> f64 {
     SystemTime::now()
@@ -71,6 +72,7 @@ fn save(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 struct App {
+    spotify: Mutex<Option<spotify::Pending>>,
     last_feed: Mutex<std::collections::VecDeque<Vec<String>>>,
     dir: PathBuf,
     db: Mutex<rusqlite::Connection>,
@@ -232,6 +234,17 @@ impl App {
                 .map(|x| x.value.as_str().to_string())
                 .unwrap_or_default()
         };
+        // The system browser returns from Spotify cross-site. Only this
+        // exact loopback callback accepts that navigation, guarded by state.
+        if header("Host") == host
+            && req.method().as_str() == "GET"
+            && req.url().split('?').next() == Some("/spotify/callback")
+        {
+            return Ok(spotify::callback(
+                self,
+                &Url::parse(&format!("http://{host}{}", req.url()))?,
+            ));
+        }
         let origin = header("Origin");
         if header("Host") != host
             || (!origin.is_empty() && origin != format!("http://{host}"))
@@ -240,6 +253,7 @@ impl App {
             return Ok(js(json!({"error":"Origin"})).with_status_code(403));
         }
         let range = header("Range");
+        let content_type = header("Content-Type");
         let url = Url::parse(&format!("http://{host}{}", req.url()))?;
         let mut q = json!({});
         for (k, v) in url.query_pairs() {
@@ -256,6 +270,12 @@ impl App {
                 return Ok(reply(
                     page.replace("{{ app_version }}", env!("CARGO_PKG_VERSION")),
                     "text/html; charset=utf-8",
+                ));
+            }
+            "/static/js/spotify.js" => {
+                return Ok(reply(
+                    include_str!("../web/static/js/spotify.js"),
+                    "application/javascript; charset=utf-8",
                 ));
             }
             "/static/js/player.js" => {
@@ -329,6 +349,15 @@ impl App {
             bail!("Требуется POST")
         }
         match p.as_slice() {
+            ["spotify", action]
+                if m == "POST"
+                    && origin == format!("http://{host}")
+                    && content_type.starts_with("application/json") =>
+            {
+                let mut r = js(spotify::api(self, host, action, &b)?);
+                r.add_header(h("Cache-Control", "no-store"));
+                Ok(r)
+            }
             ["wifi", "account"] => Ok(js(connect::share(self, false)?)),
             ["wifi", "pair", "start"] if m == "POST" => Ok(js(connect::share(self, true)?)),
             ["stream", id] | ["offline", "file", id] => media::stream(self, id, &q, &range),
@@ -369,7 +398,7 @@ fn run() -> Result<()> {
     let ev =
         (!headless).then(|| tao::event_loop::EventLoopBuilder::<String>::with_user_event().build());
     let app = Arc::new(App {
-        last_feed:Mutex::default(),
+        last_feed:Mutex::default(),spotify:Mutex::default(),
 db:Mutex::new(library::open(&dir)?),dir:dir.clone(),
 client:Client::builder().user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36").timeout(Duration::from_secs(12)).connect_timeout(Duration::from_secs(5)).build()?,
 view:ev.as_ref().map(|x|x.create_proxy()),visible:Mutex::default(),state:Mutex::new(json!({"ver":0})),commands:Mutex::default(),

@@ -1,14 +1,16 @@
 # Rift для Windows и Android
 
-Пробная версия 8.2.26 beta 3 для Windows. Исправлены белое окно островка и старое имя в кэше Windows. Сборка Android осталась прежней. Ветка `rust-desktop-android-vpn`.
+Пробная версия 8.2.26 beta 4 для Windows. Добавлен перенос из Spotify по ссылке, через вход и из архива аккаунта. Сборка Android осталась прежней. Ветка `rust-desktop-android-vpn`.
 
-[Windows x64 · RAR](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.3/Rift-Rust-Windows-x64.rar) · [Android ARM64 · APK](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.3/Rift-VPN-android-arm64.apk) · [Контрольные суммы](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.3/SHA256SUMS.txt)
+[Windows x64 · RAR](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/Rift-Rust-Windows-x64.rar) · [Android ARM64 · APK](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/Rift-VPN-android-arm64.apk) · [Контрольные суммы](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/SHA256SUMS.txt)
+
+[Обновление классической версии 8.2.25](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/Rift-Classic-Spotify-patch.rar) · [Инструкция для Spotify](Rift-Rust/README.md)
 
 Для экономии оперативной памяти распакуйте весь архив и запустите **Rift-Lite.exe**. Он работает через Windows MediaPlayer и собственное окно на Rust без процессов WebView2. Введите запрос с клавиатуры и нажмите Enter. В **Rift.exe** доступен полный интерфейс с эквалайзером, плейлистами, текстами и нативным мини-плеером. Оба режима используют одну новую медиатеку. Закройте один режим перед запуском другого.
 
 **Rift VPN** устанавливается на Android отдельно от основного приложения. VPN подключается средствами телефона. Сборка улучшает восстановление потока при обрывах. Доступ к музыке зависит от сети и требований сервиса к входу.
 
-Исходники и инструкции для сборки находятся в [Rift-Rust](Rift-Rust/README.md) и [Rift-Android](Rift-Android/README.md). Файлы исходной версии 8.2.25 сохранены в корне. Для этой беты используйте отдельные каталоги ниже, так как старые сценарии сборки в корне собирают предыдущую версию.
+Исходники и инструкции для сборки находятся в [Rift-Rust](Rift-Rust/README.md) и [Rift-Android](Rift-Android/README.md). В корне обновлён веб-интерфейс классической версии 8.2.25. Для этой беты используйте отдельные каталоги ниже, так как старые сценарии сборки в корне собирают предыдущую версию.
 
 
 # Rift v8.0
