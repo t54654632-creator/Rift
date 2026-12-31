@@ -21,7 +21,7 @@ import threading
 import time
 import urllib.parse
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 from flask import (
     Flask,
@@ -86,7 +86,7 @@ from logger import get_logger, setup_logging
 from lyrics import (
     build_estimated_sync_lines,
     clean_track_title_for_lrc,
-    fetch_lrclib_lyrics,
+    fetch_lrclib_lyrics, lrclib_options,
     parse_track_metadata_for_lyrics,
     score_lyrics_candidate,
 )
@@ -144,6 +144,10 @@ app = Flask(
     static_folder=WEB_STATIC_DIR,
     static_url_path="/static",
 )
+
+
+from spotify_login import spotify
+app.register_blueprint(spotify)
 
 
 @app.before_request
@@ -4906,8 +4910,6 @@ def _scale_lrc_for_speed_variant(
         r = actual_dur / lrc_dur
         if factor != 1.0 and 0.62 <= r <= 1.48:
             ratio = r
-        elif abs(r - 1.0) > 0.08 and 0.72 <= r <= 1.38 and factor != 1.0:
-            ratio = r
     elif factor != 1.0:
         ratio = 1.0 / factor
 
@@ -4967,11 +4969,11 @@ def _build_smart_auto_sync_lines(lyrics_text: str, duration: int | float, title:
         pending_gap = 0.0
 
     vocal_items = [x for x in items if not x["is_section"]]
-    if len(vocal_items) < 2:
+    if not vocal_items:
         return []
 
     dur = float(duration or 0)
-    if dur <= 15:
+    if dur <= 0:
         est_w = sum(x["weight"] + x["gap_before"] for x in items)
         dur = max(60.0, min(320.0, est_w * 0.72 + 14.0))
 
@@ -4989,7 +4991,7 @@ def _build_smart_auto_sync_lines(lyrics_text: str, duration: int | float, title:
         intro_s *= 1.12
 
     intro_s = min(intro_s, dur * 0.16)
-    usable = max(12.0, dur - intro_s - outro_s)
+    usable = max(0.1, dur - intro_s - min(outro_s, dur * 0.16))
 
     total_units = sum(x["weight"] + x["gap_before"] * 1.15 for x in items)
     if total_units <= 0:
@@ -5016,7 +5018,7 @@ def _clean_title_and_artist_for_web(title: str, artist: str) -> tuple[str, str]:
     clean_t = _LYR_SPEED_CLEAN_RE.sub("", str(title or "")).strip()
     clean_t = re.sub(r"\s*[-–—|]\s*(?:sped\s*up|speed\s*up|slowed|reverb|nightcore|official|lyrics?).*$", "", clean_t, flags=re.I).strip()
     clean_t = re.sub(r"\s+", " ", clean_t).strip(" -–—")
-    clean_a = re.split(r",|&|feat\.?|ft\.?|x\s+", str(artist or ""), maxsplit=1, flags=re.I)[0].strip()
+    clean_a = re.split(r",|&|feat\.?|ft\.?|\s+x\s+", str(artist or ""), maxsplit=1, flags=re.I)[0].strip()
     return clean_t or str(title or "").strip(), clean_a
 
 
@@ -5221,91 +5223,11 @@ def _fetch_lyrist_web_lyrics(clean_title: str, clean_artist: str) -> dict | None
     return None
 
 
-@app.route("/api/lyrics/<track_id>")
-def api_lyrics(track_id: str):
-    title = request.args.get("title", "").strip()
-    artist = request.args.get("artist", "").strip()
-    album = request.args.get("album", "").strip()
-    duration = int(request.args.get("duration", 0) or 0)
-    custom_q = request.args.get("custom_q", "").strip()
+_lyric_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="lyrics")
 
-    if not title or not artist:
-        with get_db() as conn:
-            row = conn.execute(
-                "SELECT title, artist, album, duration FROM tracks WHERE id = ?", (track_id,)
-            ).fetchone()
-            if row:
-                title = title or row["title"]
-                artist = artist or row["artist"]
-                album = album or row["album"]
-                duration = duration or int(row["duration"] or 0)
 
-    # Если пользователь ввёл ручной запрос «Найти другой текст»
-    if custom_q:
-        parsed = parse_track_metadata_for_lyrics(custom_q, "")
-        allow_title_only = not parsed.has_embedded_artist
-        cache_key = f"lyrics_v83_custom:{custom_q.lower()}:{duration // 5}"
-        is_exact_ym = False
-        is_exact_ytm = False
-    else:
-        parsed = parse_track_metadata_for_lyrics(title, artist)
-        allow_title_only = False
-        cache_key = f"lyrics_v83:{track_id}:{parsed.primary_artist.lower()}:{parsed.clean_title.lower()}:{duration // 5}"
-        is_exact_ym = track_id.startswith("ym_")
-        is_exact_ytm = bool(track_id) and not track_id.startswith(("ym_", "sc_", "local_", "free_"))
-
-    cached = cache_get(_data_cache, cache_key)
-    if cached is not None:
-        return jsonify(cached)
-
+def _yt_lyrics(track_id, is_exact_ytm, clean_a, clean_t, custom_q, parsed, duration, allow_title_only):
     plain_fallback = None
-    ym_available = get_ym_client() is not None
-    clean_t, clean_a = _clean_title_and_artist_for_web(parsed.clean_title or title, parsed.primary_artist or artist)
-
-    # 1. Если это трек Яндекс Музыки — сначала официальный LRC по точному ID
-    if is_exact_ym and ym_available:
-        ym_lrc = fetch_ym_synced_lyrics(
-            track_id, title, artist, duration=duration, parsed=parsed
-        )
-        if ym_lrc and ym_lrc.get("synced"):
-            cache_set(_data_cache, cache_key, ym_lrc, DATA_CACHE_TTL * 4)
-            return jsonify(ym_lrc)
-        if ym_lrc and ym_lrc.get("found"):
-            plain_fallback = ym_lrc
-
-    # 2. Для не-ЯМ треков (SoundCloud / YTM) при подключённой ЯМ — ищем точное совпадение в ЯМ
-    if not is_exact_ym and ym_available:
-        ym_lrc = fetch_ym_synced_lyrics(
-            "" if custom_q else track_id,
-            clean_t,
-            clean_a,
-            duration=duration,
-            parsed=parsed,
-            allow_title_only=allow_title_only,
-        )
-        if ym_lrc and ym_lrc.get("synced"):
-            cache_set(_data_cache, cache_key, ym_lrc, DATA_CACHE_TTL * 4)
-            return jsonify(ym_lrc)
-        if ym_lrc and ym_lrc.get("found") and plain_fallback is None:
-            plain_fallback = ym_lrc
-
-    # 3. LRCLIB со строгой проверкой совпадения названия И исполнителя
-    lrc_data = fetch_lrclib_lyrics(
-        clean_t,
-        clean_a,
-        album=album,
-        duration=duration,
-        parsed=parsed,
-        allow_title_only=allow_title_only,
-    )
-    if lrc_data and lrc_data.get("synced"):
-        lrc_data["estimated"] = False
-        cache_set(_data_cache, cache_key, lrc_data, DATA_CACHE_TTL * 4)
-        return jsonify(lrc_data)
-    if lrc_data and lrc_data.get("found") and plain_fallback is None:
-        plain_fallback = lrc_data
-
-    # 4. YouTube Music Lyrics (с поддержкой нативных таймингов)
     ytm = get_ytm()
     ytm_video_id = track_id if is_exact_ytm else None
     if not ytm_video_id:
@@ -5352,7 +5274,7 @@ def api_lyrics(track_id: str):
                         txt = getattr(item, "text", None) or (item.get("text") if isinstance(item, dict) else "")
                         st_ms = getattr(item, "start_time", None)
                         if st_ms is None and isinstance(item, dict):
-                            st_ms = item.get("start_time")
+                            st_ms = item.get("start_time", item.get("startTimeMs"))
                         if txt is not None and st_ms is not None:
                             ts_lines.append({"time": round(float(st_ms) / 1000.0, 3), "text": str(txt).strip() or "♪"})
                             plain_parts.append(str(txt).strip())
@@ -5365,8 +5287,7 @@ def api_lyrics(track_id: str):
                             "lyrics": "\n".join(plain_parts),
                             "source": "YouTube Music · Sync",
                         }
-                        cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL * 4)
-                        return jsonify(payload)
+                        return payload
 
                 if isinstance(raw_lyr, str) and raw_lyr.strip() and plain_fallback is None:
                     plain_fallback = {
@@ -5380,134 +5301,141 @@ def api_lyrics(track_id: str):
         except Exception as _exc:
             log.debug("Игнорируемое исключение YTM lyrics: %s", _exc)
 
-    # 5. Расширенный интернет-поиск синхронизированных LRC (LRCLIB relaxed с масштабированием Sped Up/Slowed + NetEase LRC)
+    return plain_fallback
+
+
+def _ovh_lyrics(title, artist):
+    if not artist:
+        return
+    url = "https://api.lyrics.ovh/v1/" + urllib.parse.quote(artist, safe='') + '/' + urllib.parse.quote(title, safe='')
+    resp = HTTP_SESSION.get(url, timeout=(2, 3))
+    if resp.status_code == 200:
+        text = _clean_web_lyrics_text(str(resp.json().get("lyrics") or ""))
+        if len(text) >= 30:
+            return dict(found=True, lyrics=text, source="Lyrics.ovh")
+
+
+def _finish_lyrics(data, duration, title):
+    result = dict(data)
+    if result.get("lines"):
+        if result.get("matched_duration"):
+            result["lines"] = _scale_lrc_for_speed_variant(
+                result["lines"], result["matched_duration"], duration, title)
+        result.update(synced=True, estimated=False)
+    elif result.get("lyrics") and not result.get("instrumental"):
+        duration = duration or result.get("matched_duration") or 180
+        lines = _build_smart_auto_sync_lines(result["lyrics"], duration, title)
+        if lines:
+            result.update(lines=lines, synced=True, estimated=True,
+                          source=(result.get("source") or "Текст") + " · Авто-такт")
+    result["timing_duration"] = duration
+    return result
+
+
+@app.get("/api/lyrics/options")
+def lyric_versions():
+    title = request.args.get("title", "").strip()[:250]
+    artist = request.args.get("artist", "").strip()[:250]
+    duration = max(0, request.args.get("duration", 0, type=int))
+    return jsonify(items=lrclib_options(title, artist, duration, manual=True))
+
+
+@app.post("/api/lyrics/align")
+def align_lyrics():
+    data = request.get_json()
+    if not isinstance(data, dict) or not isinstance(data.get("text"), str) or not 0 < len(data["text"]) <= 50000:
+        return jsonify(error="Введите текст до 50 000 символов"), 400
+    text = data["text"].strip()
+    lines = parse_lrc_lines(text)
+    result = dict(found=True, lyrics=text, source="LRC" if lines else "Мой текст", lines=lines)
+    duration = max(0, request.args.get("duration", 0, type=int))
+    return jsonify(_finish_lyrics(result, duration, request.args.get("title", "")))
+
+
+@app.route("/api/lyrics/<track_id>")
+def api_lyrics(track_id: str):
+    title = request.args.get("title", "").strip()
+    artist = request.args.get("artist", "").strip()
+    album = request.args.get("album", "").strip()
+    duration = max(0, request.args.get("duration", 0, type=int))
+    custom_q = request.args.get("custom_q", "").strip()
+
+    if not title or not artist:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT title, artist, album, duration FROM tracks WHERE id = ?", (track_id,)
+            ).fetchone()
+            if row:
+                title = title or row["title"]
+                artist = artist or row["artist"]
+                album = album or row["album"]
+                duration = duration or int(row["duration"] or 0)
+
+    # Если пользователь ввёл ручной запрос «Найти другой текст»
+    if custom_q:
+        parsed = parse_track_metadata_for_lyrics(custom_q, "")
+        allow_title_only = not parsed.has_embedded_artist
+        cache_key = f"lyrics_v83_custom:{custom_q.lower()}:{duration}"
+        is_exact_ym = False
+        is_exact_ytm = False
+    else:
+        parsed = parse_track_metadata_for_lyrics(title, artist)
+        allow_title_only = False
+        cache_key = f"lyrics_v83:{track_id}:{parsed.primary_artist.lower()}:{parsed.clean_title.lower()}:{duration}"
+        is_exact_ym = track_id.startswith("ym_")
+        is_exact_ytm = bool(track_id) and not track_id.startswith(("ym_", "sc_", "local_", "free_"))
+
+    cached = cache_get(_data_cache, cache_key)
+    if cached is not None and request.args.get('refresh') != '1':
+        return jsonify(cached)
+
+    clean_t, clean_a = _clean_title_and_artist_for_web(parsed.clean_title or title, parsed.primary_artist or artist)
+    pending, results = {}, {}
+
+    def add(priority, fn, *args, **kwargs):
+        pending[_lyric_pool.submit(fn, *args, **kwargs)] = priority
+
+    def search_until(deadline):
+        while pending and time.monotonic() < deadline:
+            done, _ = wait(pending, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+            for future in done:
+                priority = pending.pop(future)
+                try:
+                    data = future.result()
+                    if data and data.get("found"):
+                        results[priority] = data
+                except Exception as exc:
+                    log.debug("Lyrics provider %s: %s", priority, type(exc).__name__)
+            if any(d.get("lines") for d in results.values()):
+                break
+
+    start = time.monotonic()
+    add(0 if is_exact_ym else 3, fetch_ym_synced_lyrics, "" if custom_q else track_id,
+        title if is_exact_ym else clean_t, artist if is_exact_ym else clean_a,
+        duration=duration, parsed=parsed, allow_title_only=allow_title_only)
+    add(1 if is_exact_ytm else 4, _yt_lyrics, track_id, is_exact_ytm, clean_a,
+        clean_t, custom_q, parsed, duration, allow_title_only)
     if clean_t:
-        try:
-            q_rel = f"{clean_a} {clean_t}".strip()
-            r_rel = HTTP_SESSION.get("https://lrclib.net/api/search", params={"q": q_rel}, timeout=(4, 6))
-            if r_rel.status_code == 200:
-                arr = r_rel.json()
-                if isinstance(arr, list):
-                    best_syn = None
-                    best_syn_sc = -1.0
-                    for item in arr[:8]:
-                        if not isinstance(item, dict):
-                            continue
-                        ok, sc = score_lyrics_candidate(
-                            parsed,
-                            cand_title=str(item.get("trackName") or item.get("name") or ""),
-                            cand_artist=str(item.get("artistName") or ""),
-                            cand_duration=int(item.get("duration") or 0),
-                            target_duration=0 if _detect_speed_variant_factor(title) != 1.0 else duration,
-                            allow_title_only=allow_title_only,
-                        )
-                        if not ok:
-                            continue
-                        syn = (item.get("syncedLyrics") or "").strip()
-                        pln = (item.get("plainLyrics") or "").strip()
-                        if syn and sc > best_syn_sc:
-                            lns = parse_lrc_lines(syn)
-                            if lns:
-                                lns = _scale_lrc_for_speed_variant(
-                                    lns, float(item.get("duration") or 0), float(duration or 0), title
-                                )
-                                best_syn_sc = sc
-                                best_syn = {
-                                    "found": True,
-                                    "synced": True,
-                                    "estimated": False,
-                                    "lines": lns,
-                                    "lyrics": pln or "\n".join(x["text"] for x in lns),
-                                    "source": "LRCLIB · Sync",
-                                }
-                        if pln and plain_fallback is None:
-                            plain_fallback = {
-                                "found": True,
-                                "synced": False,
-                                "estimated": False,
-                                "lines": [],
-                                "lyrics": pln,
-                                "source": "LRCLIB",
-                            }
-                    if best_syn:
-                        cache_set(_data_cache, cache_key, best_syn, DATA_CACHE_TTL * 4)
-                        return jsonify(best_syn)
-        except Exception as _exc:
-            log.debug("LRCLIB relaxed fallback error: %s", _exc)
-
-        # Параллельный быстрый поиск: NetEase (sync LRC) + Genius (текст) одновременно!
-        f_ne = _search_pool.submit(
-            _fetch_netease_synced_lyrics,
-            clean_t, clean_a, duration, parsed, allow_title_only, title,
-        )
-        f_gen = (
-            _search_pool.submit(_fetch_genius_web_lyrics, clean_t, clean_a, parsed, allow_title_only)
-            if plain_fallback is None
-            else None
-        )
-        try:
-            ne_res = f_ne.result(timeout=4.5)
-            if ne_res and ne_res.get("synced"):
-                cache_set(_data_cache, cache_key, ne_res, DATA_CACHE_TTL * 4)
-                return jsonify(ne_res)
-        except Exception:
-            pass
-        if f_gen is not None and plain_fallback is None:
-            try:
-                genius_res = f_gen.result(timeout=4.5)
-                if genius_res:
-                    plain_fallback = genius_res
-            except Exception:
-                pass
-
-    if plain_fallback is None and clean_t:
-        lyrist_res = _fetch_lyrist_web_lyrics(clean_t, clean_a)
-        if lyrist_res:
-            plain_fallback = lyrist_res
-
-    if plain_fallback is None and clean_a and clean_t:
-        try:
-            ovh_url = f"https://api.lyrics.ovh/v1/{urllib.parse.quote(clean_a)}/{urllib.parse.quote(clean_t)}"
-            r_ovh = HTTP_SESSION.get(ovh_url, timeout=(3, 5))
-            if r_ovh.status_code == 200:
-                ovh_txt = _clean_web_lyrics_text(str((r_ovh.json() or {}).get("lyrics") or ""))
-                if len(ovh_txt) >= 30:
-                    plain_fallback = {
-                        "found": True,
-                        "synced": False,
-                        "estimated": False,
-                        "lines": [],
-                        "lyrics": ovh_txt,
-                        "source": "Интернет · Lyrics.ovh",
-                    }
-        except Exception as _exc:
-            log.debug("lyrics.ovh fallback error: %s", _exc)
-
-    # 7. Умный Авто-такт 2.0 (по слогам, словам, паузам куплетов и секциям [Куплет]/[Припев])
-    if plain_fallback and plain_fallback.get("lyrics"):
-        est_lines = _build_smart_auto_sync_lines(plain_fallback["lyrics"], duration, title=title)
-        if not est_lines:
-            est_lines = build_estimated_sync_lines(plain_fallback["lyrics"], duration)
-        if est_lines:
-            plain_fallback["synced"] = True
-            plain_fallback["estimated"] = True
-            plain_fallback["lines"] = est_lines
-            plain_fallback["source"] = f"{plain_fallback.get('source') or 'Текст'} · Авто-такт"
-        cache_set(_data_cache, cache_key, plain_fallback, DATA_CACHE_TTL * 2)
-        return jsonify(plain_fallback)
-
-    empty = {
-        "lyrics": "",
-        "lines": [],
-        "synced": False,
-        "estimated": False,
-        "source": "",
-        "found": False,
-        "parsed_query": f"{clean_a} - {clean_t}".strip(" -"),
-    }
-    cache_set(_data_cache, cache_key, empty, 90)
-    return jsonify(empty)
-
+        add(2, fetch_lrclib_lyrics, clean_t, clean_a, album=album, duration=duration,
+            parsed=parsed, allow_title_only=allow_title_only)
+    try:
+        search_until(start + 3.5)
+        if clean_t and not any(d.get("lines") for d in results.values()):
+            add(5, _fetch_netease_synced_lyrics, clean_t, clean_a, duration, parsed, allow_title_only, title)
+            if not any(d.get("lyrics") for d in results.values()):
+                add(6, _fetch_genius_web_lyrics, clean_t, clean_a, parsed, allow_title_only)
+                add(7, _fetch_lyrist_web_lyrics, clean_t, clean_a)
+                add(8, _ovh_lyrics, clean_t, clean_a)
+            search_until(start + 10)
+    finally:
+        for future in pending:
+            future.cancel()
+    if not results:
+        return jsonify(found=False, lyrics="", lines=[], synced=False, estimated=False, source="")
+    best = min(results, key=lambda k: (not results[k].get("lines"), not results[k].get("lyrics"), k))
+    payload = _finish_lyrics(results[best], duration, title)
+    cache_set(_data_cache, cache_key, payload, DATA_CACHE_TTL * 2)
+    return jsonify(payload)
 
 
 def _pick_ym_download_info_by_quality(infos: list, quality: str) -> object:

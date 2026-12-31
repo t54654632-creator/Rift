@@ -115,7 +115,7 @@ function best(src, options) {
     }
     return found;
 }
-async function resolveAll(input, library, ym, request, status, signal) {
+async function resolveAll(input, library, ym, request, status, signal, previous) {
     const unique=new Map();
     for(const v of [...input.likes,...input.albums,...input.playlists.flatMap(p=>p.tracks)]) unique.set(identity(v),v);
     const work=[...unique.values()];
@@ -133,12 +133,14 @@ async function resolveAll(input, library, ym, request, status, signal) {
         while(cursor<work.length) {
             signal.throwIfAborted();
             const t=work[cursor++], album=t.kind==='album';
-            let hit=best(t,(known.get(titleKey(t.title))||[]).filter(v=>albums.has(v.id)===album));
+            let hit=previous?.get(identity(t))?.hit || best(t,(known.get(titleKey(t.title))||[]).filter(v=>albums.has(v.id)===album));
             let failed=false;
             for(const tab of [...(ym?['ym']:[]),album?'albums':'tracks']) {
                 if(hit) break;
                 try {
-                    const d=await request(t.artist+' '+t.title,tab);
+                    const q=t.artist+' '+t.title;
+                    if(/^https?:\/\//i.test(q)) break;
+                    const d=await request(q,tab);
                     hit=best(t,list(album?d.albums:tab==='ym'?d.ym_tracks:d.tracks));
                 } catch(e) {signal.throwIfAborted();failed=true}
             }
@@ -270,15 +272,18 @@ function launch(url='',name='') {
     $('url').value=url;
     $('name').value=name;
     $('id').value=localStorage.getItem('rift.spotify.client')||'';
-    $('setup-details').open=!$('id').value;
+    $('setup-details').open=false;
     $('modal').showModal();
     changeMode();
+    if(playlistId(url) && rust) openPreview();
     if(url&&!playlistId(url)) status('Используй полную ссылку open.spotify.com/playlist/… или spotify:playlist:…',true);
 }
 function changeMode(){
     const one=!!$('url').value.trim();
     $('name').hidden=!one;
-    $('login').textContent=one?'Войти и открыть плейлист':'Войти и перенести медиатеку';
+    $('preview-link').hidden=!one;
+    $('login').classList.toggle('sp-cta',!one);
+    $('login').textContent=one?'Войти для закрытого плейлиста':'Войти и перенести медиатеку';
     $('browser').hidden=true;
 }
 function fail(e) {
@@ -296,12 +301,27 @@ function setupLink(key,href) {
     const a=$(key); a.href=href;
     if(rust) a.onclick=e=>{e.preventDefault();auth(key).catch(fail)};
 }
+async function openPreview(){
+    const id=playlistId($('url').value);
+    if(!id) return status('Вставьте полную ссылку open.spotify.com/playlist/…',true);
+    const signal=begin();
+    status('Читаю открытый плейлист Spotify…');
+    try {
+        const d=await post('spotify/preview',{id},signal);
+        if(signal.aborted) return;
+        const c=newCollection(), tracks=[];
+        for(const row of list(d.items)) collect(c,tracks,row);
+        c.playlists.push({id,name:($('name').value.trim()||text(d.name)||'Spotify').slice(0,80),tracks});
+        c.publicCount=d.items.length;
+        await match(c,signal);
+    } catch(e) { if(!signal.aborted) fail(e) }
+}
 async function login() {
     const id=$('id').value.trim(), url=$('url').value.trim(), name=$('name').value.trim();
     if(url&&!playlistId(url)) throw new Error('Вставьте полную ссылку на свой плейлист Spotify.');
     if(!/^[a-f\d]{32}$/i.test(id)) {
         $('setup-details').open=true;$('id').focus();
-        throw new Error('Для входа нужен Client ID из Spotify Developer Dashboard. Без него выберите файлы JSON.');
+        throw new Error('Для входа нужен Client ID. Открытый плейлист можно перенести по ссылке без входа.');
     }
     saveClient(id);
     if(!rust&&!external) {
@@ -368,7 +388,7 @@ async function exchange(flow,code,signal) {
     signal.throwIfAborted();
     await match(collection,signal);
 }
-async function match(collection,signal) {
+async function match(collection,signal,previous) {
     input=collection;
     const library=await json('/api/library',{signal});
     const sources=await json('/api/sources/status',{signal}).catch(()=>({}));
@@ -377,8 +397,8 @@ async function match(collection,signal) {
     const found=await resolveAll(input,library,!!sources.ym?.enabled,request,(n,total)=>{
         if(signal.aborted) return;
         $('meter').max=total;$('meter').value=n;
-        status('Проверено '+n+' из '+total);
-    },signal);
+        status((input.publicCount?input.playlists[0].name+' · ':'')+'Проверено '+n+' из '+total);
+    },signal,previous);
     signal.throwIfAborted();
     results=found;
     const current=await json('/api/library',{signal});
@@ -389,6 +409,7 @@ async function match(collection,signal) {
     const count=p.likes.length+p.liked_albums.length+p.playlists.length+updates.length;
     $('summary').textContent='Новые лайки · '+p.likes.length+'   /   Альбомы · '+p.liked_albums.length+'   /   Плейлисты · '+p.playlists.length;
     $('note').textContent=[
+        input.publicCount?input.playlists[0].name+' · Spotify показал '+input.publicCount+' поз. В длинных плейлистах может быть видна только часть списка.':'',
         'Совпадений '+(results.size-missed.length)+' из '+results.size,
         updates.length?'Дополнений в плейлисты · '+updates.length:'',
         input.skipped.length?'Пропущено чужих или недоступных плейлистов · '+input.skipped.length:'',
@@ -399,7 +420,7 @@ async function match(collection,signal) {
     $('commit').disabled=!count;
     $('missing').disabled=!missed.length;
     $('missing').checked=false;
-    $('save-list').hidden=!missed.length;
+    $('retry').hidden=$('save-list').hidden=!missed.length;
     renderRows(true);
     showPage('preview');
     status(count?'Сверьте совпадения перед добавлением.':'Добавлять нечего. Совпадений нет или всё уже в медиатеке.');
@@ -478,9 +499,10 @@ modal.innerHTML=`
 </style>
 <div class="sp-row"><h2 id="sp-title">Перенос из Spotify</h2><button id="sp-close" aria-label="Закрыть">×</button></div>
 <div id="sp-setup">
-<p>Перенеси любимые треки, сохранённые альбомы и свои плейлисты. Для одного плейлиста вставь ссылку.</p>
+<p>Вставь ссылку на открытый плейлист без входа. Rift будет искать треки по названию и исполнителю в подключённых каталогах.</p>
 <input id="sp-url" type="url" aria-label="Ссылка на плейлист" placeholder="https://open.spotify.com/playlist/…" autocomplete="off">
 <input id="sp-name" type="text" placeholder="Название в Rift (необязательно)" maxlength="80" hidden>
+<button id="sp-preview-link" class="sp-cta" hidden>Открыть без входа</button>
 <details id="sp-setup-details"><summary>Настроить вход в Spotify</summary>
 Создай приложение Web API в <a id="sp-dashboard" target="_blank" rel="noopener noreferrer">Spotify Dashboard</a>. Для личного приложения владельцу нужен Premium. В Redirect URIs добавь этот адрес и сохрани настройки.
 <code id="sp-redirect"></code>
@@ -501,6 +523,7 @@ Rift читает списки и ищет совпадения по назва�
 <label><input id="sp-missing" type="checkbox"> Только ненайденные</label>
 <div id="sp-rows"></div>
 <button id="sp-more">Показать ещё</button>
+<button id="sp-retry">Искать ненайденные ещё раз</button>
 <button id="sp-save-list">Скопировать список ненайденных</button>
 <div class="sp-row"><button id="sp-back">Назад</button><button id="sp-commit" class="sp-cta">Добавить в Rift</button></div>
 </div>
@@ -511,13 +534,19 @@ modal.addEventListener('cancel',e=>{e.preventDefault();close()});
 modal.addEventListener('keydown',e=>e.stopPropagation());
 $('close').onclick=close;
 $('done').onclick=close;
-$('url').oninput=changeMode;
+$('preview-link').onclick=openPreview;
+$('url').oninput=e=>{
+    changeMode();
+    if(e.inputType==='insertFromPaste' && playlistId($('url').value)) openPreview();
+};
+$('url').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();openPreview()}};
 $('redirect').textContent=redirect;
 $('stop').onclick=$('back').onclick=reset;
 $('more').onclick=()=>renderRows(false);
 $('missing').onchange=()=>renderRows(true);
 $('commit').onclick=commit;
 $('forget').onclick=()=>{localStorage.removeItem('rift.spotify.client');$('id').value='';status('Client ID удалён.')};
+$('retry').onclick=()=>{if(!committing) match(input,begin(),results).catch(fail)};
 $('save-list').onclick=async()=>{
     const rows=[...results.values()].filter(r=>!r.hit).map(r=>r.original.artist+' — '+r.original.title);
     try{await navigator.clipboard.writeText(rows.join('\n'));status('Список скопирован.')}catch{status('Не удалось записать в буфер обмена.',true)}

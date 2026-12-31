@@ -1,10 +1,10 @@
 # Rift для Windows и Android
 
-Пробная версия 8.2.26 beta 4 для Windows. Добавлен перенос из Spotify по ссылке, через вход и из архива аккаунта. Сборка Android осталась прежней. Ветка `rust-desktop-android-vpn`.
+В версии 8.2.27 beta 5 вставьте ссылку на открытый плейлист Spotify в поиск Rift.exe или Rift VPN. Вход не требуется. Проверьте найденные треки и нажмите **Добавить в Rift**. В длинных плейлистах Spotify может показать только часть списка. На Android также обновлены поиск текста, выбор версии и автотакт.
 
-[Windows x64 · RAR](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/Rift-Rust-Windows-x64.rar) · [Android ARM64 · APK](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/Rift-VPN-android-arm64.apk) · [Контрольные суммы](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/SHA256SUMS.txt)
+[Windows x64 · RAR](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.27-beta.5/Rift-Rust-Windows-x64.rar) · [Android ARM64 · APK](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.27-beta.5/Rift-VPN-android-arm64.apk) · [Контрольные суммы](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.27-beta.5/SHA256SUMS.txt)
 
-[Обновление классической версии 8.2.25](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/Rift-Classic-Spotify-patch.rar) · [Инструкция для Spotify](Rift-Rust/README.md)
+[Классическая версия 8.2.25 · предыдущий патч с входом](https://github.com/t54654632-creator/Rift/releases/download/rust-8.2.26-beta.4/Rift-Classic-Spotify-patch.rar) · [Инструкция для Spotify](Rift-Rust/README.md)
 
 Для экономии оперативной памяти распакуйте весь архив и запустите **Rift-Lite.exe**. Он работает через Windows MediaPlayer и собственное окно на Rust без процессов WebView2. Введите запрос с клавиатуры и нажмите Enter. В **Rift.exe** доступен полный интерфейс с эквалайзером, плейлистами, текстами и нативным мини-плеером. Оба режима используют одну новую медиатеку. Закройте один режим перед запуском другого.
 

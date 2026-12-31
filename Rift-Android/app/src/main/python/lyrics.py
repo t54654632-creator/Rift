@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import difflib
+import unicodedata
 import re
 from dataclasses import dataclass
 
@@ -90,8 +91,8 @@ class ParsedTrackQuery:
 
 
 def _norm_text(s: str) -> str:
-    s = str(s or "").lower().replace("ё", "е")
-    s = re.sub(r"[^a-zа-я0-9\s]+", " ", s)
+    s = unicodedata.normalize("NFKC", str(s or "")).casefold().replace("ё", "е")
+    s = re.sub(r"[\W_]+", " ", s)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -129,7 +130,8 @@ def clean_track_title_for_lrc(title: str) -> str:
 def parse_track_metadata_for_lyrics(title: str, artist: str) -> ParsedTrackQuery:
     """Разбирает грязный заголовок (особенно с SoundCloud/YouTube) на чистые название и список артистов."""
     raw_title = str(title or "").strip()
-    raw_artist = str(artist or "").strip()
+    raw_artist = re.sub(r"\s*[-–—]\s*(?:topic|тема)\s*$","",str(artist or "").strip(),flags=re.I)
+    raw_title = unicodedata.normalize("NFKC", raw_title).replace("\u200b", "")
     is_speed = bool(_SPEED_TAG_RE.search(raw_title))
 
     # 1. Вытаскиваем фиты из скобок в заголовке до очистки
@@ -146,12 +148,15 @@ def parse_track_metadata_for_lyrics(title: str, artist: str) -> ParsedTrackQuery
     # 3. Проверяем встроенный формат «Артист - Название» (например: "LILCAK3, madk1d - КАТЮХА")
     embedded_artists: list[str] = []
     has_embedded = False
+    work_title = re.sub(r"\s*[-—–|]\s*(?:official(?: music)? video|official audio|sped up|speed up|slowed|nightcore|remaster(?:ed)?|lyrics|текст песни|премьера|полная версия)\b.*$", "", work_title, flags=re.I)
     sep_match = _SEP_RE.search(work_title)
     if sep_match:
         left = work_title[: sep_match.start()].strip()
         right = work_title[sep_match.end() :].strip()
         if left and right:
             # Убеждаемся, что слева действительно похоже на исполнителя, а справа — на название
+            if raw_artist and _norm_text(right)==_norm_text(raw_artist):
+                left, right = right, left
             embedded_artists = _split_artists(left)
             if embedded_artists:
                 has_embedded = True
@@ -351,140 +356,73 @@ def build_estimated_sync_lines(plain_text: str, duration: int) -> list[dict]:
     return result
 
 
-def fetch_lrclib_lyrics(
-    title: str,
-    artist: str,
-    album: str = "",
-    duration: int = 0,
-    parsed: ParsedTrackQuery | None = None,
-    allow_title_only: bool = False,
-) -> dict | None:
-    """Ищет текст в LRCLIB с парсингом «Артист - Название» и строгой проверкой релевантности."""
+_LRC_HEADERS = {"User-Agent": "Rift/8.2.27 (https://github.com/t54654632-creator/Rift)"}
+
+
+def lrclib_options(title, artist, duration=0, album="", parsed=None, manual=False):
+    """Return selectable versions. Never auto-pick a title-only fuzzy hit."""
     pq = parsed or parse_track_metadata_for_lyrics(title, artist)
-    if not pq.clean_title:
-        return None
-
-    headers = {"User-Agent": "RiftMusicPlayer/8.0 (https://github.com/t54654632-creator/Rift)"}
-    seen_ids: set[int] = set()
-    candidates: list[dict] = []
-
-    def _collect(items) -> None:
-        if isinstance(items, dict):
-            items = [items]
-        for rec in items or []:
-            if not isinstance(rec, dict):
+    title = title.strip() if manual else pq.clean_title
+    artist = artist.strip() if manual else pq.primary_artist
+    if not title:
+        return []
+    searches = []
+    if artist and album and duration and not manual and not pq.is_modified_speed:
+        searches.append(("get", dict(track_name=title, artist_name=artist, album_name=album, duration=duration)))
+    if artist:
+        searches.append(("search", dict(track_name=title, artist_name=artist)))
+    searches.append(("search", {"q": (artist+" "+title).strip()}))
+    if artist:
+        searches.append(("search", dict(track_name=title)))
+    out, seen = [], set()
+    for path, params in searches:
+        try:
+            resp = HTTP_SESSION.get("https://lrclib.net/api/"+path, params=params,
+                                    headers=_LRC_HEADERS, timeout=(2, 3))
+            if resp.status_code == 429:
+                break
+            if resp.status_code != 200:
                 continue
-            rid = rec.get("id")
-            if rid is not None:
-                if rid in seen_ids:
-                    continue
-                seen_ids.add(rid)
-            if rec.get("syncedLyrics") or rec.get("plainLyrics") or rec.get("instrumental"):
-                candidates.append(rec)
-
-    # 1. Точный запрос /api/get по каждому реальному артисту (не по перезаливщику!)
-    artists_to_try = list(pq.artists[:2])
-    if len(pq.artists) >= 2:
-        artists_to_try.insert(0, ", ".join(pq.artists[:2]))
-    if not artists_to_try and pq.uploader_fallback:
-        artists_to_try.append(pq.uploader_fallback)
-
-    clean_album = album if album not in ("SoundCloud", "YouTube Music", "Bilibili", "Radio Browser") else ""
-    for art_try in artists_to_try[:2]:
-        try:
-            params: dict[str, object] = {
-                "track_name": pq.clean_title,
-                "artist_name": art_try,
-            }
-            if clean_album:
-                params["album_name"] = clean_album
-            if duration and 1 <= duration <= 3600 and not pq.is_modified_speed:
-                params["duration"] = int(duration)
-            r = HTTP_SESSION.get("https://lrclib.net/api/get", params=params, headers=headers, timeout=6)
-            if r.status_code == 200:
-                _collect(r.json())
+            result = resp.json()
         except Exception as exc:
-            log.debug("LRCLIB /api/get (%s - %s): %s", art_try, pq.clean_title, exc)
+            log.debug("LRCLIB: %s", type(exc).__name__)
+            continue
+        for row in (result if isinstance(result, list) else [result])[:40]:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("trackName") or row.get("name") or "").strip()
+            who = str(row.get("artistName") or "").strip()
+            plain = str(row.get("plainLyrics") or "").strip()
+            synced = str(row.get("syncedLyrics") or "").strip()
+            try:
+                sec = round(float(row.get("duration") or 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            key = row.get("id") or (name, who, sec, bool(synced))
+            if not name or key in seen or not (plain or synced or row.get("instrumental")):
+                continue
+            seen.add(key)
+            lines = parse_lrc_lines(synced)
+            ok, score = score_lyrics_candidate(pq, name, who, sec, duration,
+                has_synced=bool(lines), allow_title_only=manual and not artist)
+            if not manual and not ok:
+                continue
+            if manual and not ok and artist and not compute_artist_similarity([artist], who) >= .5:
+                continue
+            if not lines and not plain and not row.get("instrumental"):
+                continue
+            out.append((score, dict(found=True, synced=bool(lines), lines=lines,
+                lyrics=plain or "\n".join(x["text"] for x in lines),
+                instrumental=bool(row.get("instrumental")), estimated=False,
+                source="LRCLIB · Sync" if lines else "LRCLIB",
+                matched_title=name, matched_artist=who, matched_duration=sec,
+                matched_album=str(row.get("albumName") or ""))))
+        if manual and out or any(v["synced"] and sc>=115 for sc,v in out):
+            break
+    out.sort(key=lambda pair: pair[0], reverse=True)
+    return [v for _, v in out[:12]]
 
-    # 2. Структурированный поиск /api/search?track_name=...&artist_name=...
-    for art_try in artists_to_try[:2]:
-        try:
-            r = HTTP_SESSION.get(
-                "https://lrclib.net/api/search",
-                params={"track_name": pq.clean_title, "artist_name": art_try},
-                headers=headers,
-                timeout=6,
-            )
-            if r.status_code == 200:
-                _collect(r.json())
-        except Exception as exc:
-            log.debug("LRCLIB structured search: %s", exc)
 
-    # 3. Общий поиск /api/search?q=... (сначала с основным артистом, потом по чистому названию)
-    search_queries: list[str] = []
-    if pq.primary_artist:
-        search_queries.append(f"{pq.primary_artist} {pq.clean_title}")
-    if len(pq.artists) >= 2:
-        search_queries.append(f"{pq.artists[1]} {pq.clean_title}")
-    if not candidates:
-        search_queries.append(pq.clean_title)
-
-    for q in dict.fromkeys(search_queries):
-        try:
-            r = HTTP_SESSION.get("https://lrclib.net/api/search", params={"q": q}, headers=headers, timeout=6)
-            if r.status_code == 200:
-                _collect(r.json())
-        except Exception as exc:
-            log.debug("LRCLIB q=%s: %s", q, exc)
-
-    if not candidates:
-        return None
-
-    # 4. Строгий отбор и ранжирование всех кандидатов
-    scored: list[tuple[float, dict]] = []
-    for cand in candidates:
-        synced = cand.get("syncedLyrics") or ""
-        ok, sc = score_lyrics_candidate(
-            pq,
-            cand_title=str(cand.get("trackName") or ""),
-            cand_artist=str(cand.get("artistName") or ""),
-            cand_duration=int(cand.get("duration") or 0),
-            target_duration=duration,
-            has_synced=bool(synced),
-            allow_title_only=allow_title_only,
-        )
-        if ok:
-            scored.append((sc, cand))
-
-    if not scored:
-        log.info(
-            "LRCLIB: отклонены все %d кандидатов для «%s — %s» (не совпали название/исполнитель)",
-            len(candidates),
-            pq.primary_artist,
-            pq.clean_title,
-        )
-        return None
-
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    best_score, best = scored[0]
-    synced = best.get("syncedLyrics") or ""
-    plain = best.get("plainLyrics") or ""
-    lines = parse_lrc_lines(synced)
-    log.debug(
-        "LRCLIB выбран: «%s — %s» (score=%.1f, synced=%s)",
-        best.get("artistName"),
-        best.get("trackName"),
-        best_score,
-        bool(lines),
-    )
-    return {
-        "found": True,
-        "synced": bool(lines),
-        "estimated": False,
-        "lines": lines,
-        "lyrics": plain or re.sub(LRC_LINE_RE, "", synced).strip(),
-        "instrumental": bool(best.get("instrumental")),
-        "source": "LRCLIB · Sync" if lines else "LRCLIB",
-        "matched_title": str(best.get("trackName") or ""),
-        "matched_artist": str(best.get("artistName") or ""),
-    }
+def fetch_lrclib_lyrics(title, artist, album="", duration=0, parsed=None, allow_title_only=False):
+    hits = lrclib_options(title, artist, duration, album, parsed)
+    return hits[0] if hits else None

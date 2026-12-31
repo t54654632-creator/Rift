@@ -36,7 +36,7 @@
             </div>
             <div>
                 <div class="brand-name" style="background:linear-gradient(90deg,#f8fafc,#00f5d4,#d946ef);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">RIFT</div>
-                <div class="brand-tag">v8.2.25</div>
+                <div class="brand-tag">v{{ app_version }}</div>
             </div>
         </div>
 
@@ -104,7 +104,7 @@
         <header class="topbar pywebview-drag-region" ondblclick="if(event.target===this) desktopWinAction('maximize')">
             <div class="search-box">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
-                <input id="search-input" class="search-input" type="text" placeholder="Поиск: ЯМ, Без цензуры (без VPN), SC, YTM или ссылка..." autocomplete="off">
+                <input id="search-input" class="search-input" type="text" placeholder="Поиск музыки или ссылка на плейлист Spotify…" autocomplete="off">
                 <button id="search-clear" class="search-clear" onclick="clearSearch()">✕</button>
             </div>
             <div class="topbar-right">
@@ -151,6 +151,7 @@
             <button class="drawer-tab active" id="dtab-lyrics" onclick="openDrawer('lyrics')">Текст песни</button>
             <button class="drawer-tab" id="dtab-queue" onclick="openDrawer('queue')">Очередь</button>
         </div>
+        <button class="btn-ghost" onclick="promptManualLyricsSearch()">Найти</button>
         <button class="ctrl-btn" onclick="closeDrawer()" aria-label="Закрыть">✕</button>
     </div>
     <div class="drawer-body" id="drawer-body"></div>
@@ -783,14 +784,15 @@
         <div class="eq-top-row" style="margin-bottom:10px;">
             <div>
                 <div class="modal-title" style="margin-bottom:2px;">Импорт плейлиста по ссылке</div>
-                <div style="font-size:12px;color:var(--text-sub);">Яндекс Музыка, SoundCloud или YouTube Music</div>
+                <div style="font-size:12px;color:var(--text-sub);">Spotify, Яндекс Музыка, SoundCloud или YouTube Music</div>
             </div>
             <button class="ctrl-btn" onclick="closeModal('modal-import-url')">✕</button>
         </div>
         <input id="import-url-input" class="modal-input" type="url" placeholder="Вставь ссылку на плейлист (https://...)" autocomplete="off" onkeydown="if(event.key==='Enter') submitImportPlaylistUrl()">
         <input id="import-url-name" class="modal-input" type="text" placeholder="Своё название (необязательно)" maxlength="80">
         <div style="font-size:11.5px;color:var(--text-sub);line-height:1.45;margin-bottom:12px;">
-            Поддерживаются открытые плейлисты и сеты:<br>
+            Поддерживаемые ссылки<br>
+            • <code>open.spotify.com/playlist/...</code> (открытый плейлист без входа)<br>
             • <code>music.youtube.com/playlist?list=...</code><br>
             • <code>soundcloud.com/.../sets/...</code><br>
             • <code>music.yandex.ru/users/.../playlists/...</code> и <code>/playlists/lk...</code>
@@ -836,9 +838,25 @@
 <div class="track-menu-backdrop" id="track-menu-backdrop" onclick="closeTrackMenu()"></div>
 <div class="track-menu-sheet" id="track-menu-sheet" role="menu" aria-hidden="true"></div>
 
+<dialog id="lyric-dialog" aria-labelledby="lyric-title">
+    <div><h3 id="lyric-title">Текст песни</h3><button type="button" aria-label="Закрыть" onclick="this.closest('dialog').close()">✕</button></div>
+    <form id="lyric-search">
+        <input id="lyric-track" aria-label="Название" placeholder="Название" required maxlength="250">
+        <input id="lyric-artist" aria-label="Исполнитель" placeholder="Исполнитель (необязательно)" maxlength="250">
+        <div><button type="submit">Найти версии</button><button type="button" id="lyric-auto">Вернуть автопоиск</button></div>
+    </form>
+    <p id="lyric-status" role="status"></p>
+    <section id="lyric-results"></section>
+    <details><summary>Вставить свой текст или LRC</summary>
+        <textarea id="lyric-custom" rows="6" maxlength="50000" placeholder="Каждая строка с новой строки"></textarea>
+        <p>Если в тексте нет меток времени, Rift рассчитает их приблизительно по длительности песни.</p>
+        <button id="lyric-save">Применить к треку</button>
+    </details>
+</dialog>
 <audio id="audio" preload="auto" playsinline></audio>
 <audio id="preload-audio" preload="auto" muted style="display:none"></audio>
 
+<script src="/static/js/spotify.js?v={{ app_version }}"></script>
 <script src="/static/js/player.js?v={{ app_version }}"></script>
 </body>
 </html>

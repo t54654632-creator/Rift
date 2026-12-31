@@ -2500,6 +2500,12 @@ async function importLibraryFile(e) {
     if (!file) return;
     try {
         const json = JSON.parse(await file.text());
+        if (window.RiftSpotify && (json.playlists?.some?.(p=>Array.isArray(p?.items)) ||
+            json.tracks?.some?.(t=>t?.uri?.startsWith?.('spotify:') || t?.trackUri?.startsWith?.('spotify:')) ||
+            json.albums?.some?.(a=>a?.uri?.startsWith?.('spotify:')))) {
+            RiftSpotify.fromFile(file);
+            return;
+        }
         const res = await fetch('/api/library/import', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2875,6 +2881,12 @@ function setSearchTab(tab) {
 
 async function runSearch() {
     const q = state.searchQuery;
+    if (window.RiftSpotify?.accepts(q)) {
+        clearSearch();
+        navigate('library');
+        RiftSpotify.launch(q);
+        return;
+    }
     const tab = state.searchTab;
     renderSearchShell(true);
     try {
@@ -3160,6 +3172,7 @@ function renderLibraryView() {
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn-primary" onclick="openCreatePlaylistModal()">+ Плейлист</button>
                 <button class="btn-ghost" onclick="openImportUrlModal()">По ссылке</button>
+                <button class="btn-ghost" style="border-color:#39b982" onclick="RiftSpotify.launch()">Из Spotify</button>
                 <button class="btn-ghost" onclick="exportLibrary()">Экспорт</button>
                 <button class="btn-ghost" onclick="document.getElementById('import-file').click()">Импорт</button>
             </div>
@@ -3510,7 +3523,7 @@ function handleLyricLineClick(idx) {
         const curT = getCurrentTrack();
         if (curT) saveLyricCalibration(curT.id, scale, shift);
         state.lrcOffset = 0;
-        updateLyricOffsetUi();
+        nudgeLyricOffset(0);
         state.lrcActiveIdx = -2;
         syncKaraokeLyrics(nowT);
         if (state.lrcSyncAnchors.length >= 2) {
@@ -3521,7 +3534,7 @@ function handleLyricLineClick(idx) {
         }
         return;
     }
-    seekToLyric(ln.time);
+    seekToLyric(ln.time + 0.12 - state.lrcOffset);
 }
 
 function seekToLyric(sec) {
@@ -3568,14 +3581,79 @@ function renderStageLyricsView(track, data) {
     `;
 }
 
+const lyricEl = id => document.getElementById('lyric-'+id);
+function lyricPrefs() {
+    try {const rows=JSON.parse(localStorage.getItem('rift.lyric.picks')||'[]');return Array.isArray(rows)?rows:[]}
+    catch {return []}
+}
+function trackSeconds(t) {
+    return Math.max(0, Math.round(Number.isFinite(audio.duration) && audio.duration>0 ? audio.duration : Number(t.duration)||0));
+}
 function promptManualLyricsSearch() {
     const t = getCurrentTrack();
     if (!t) return toast('Сначала включите трек', true);
-    const defQ = t.title.includes(' - ') ? t.title : `${t.artist} - ${t.title}`;
-    const q = prompt('Введите «Исполнитель - Название» для поиска точного текста:', defQ);
-    if (q && q.trim()) {
-        loadLyricsDrawer(t, q.trim());
+    const dialog=lyricEl('dialog'), status=lyricEl('status'), results=lyricEl('results');
+    let controller;
+    dialog.onclose=()=>controller?.abort();
+    lyricEl('track').value=t.title||'';
+    lyricEl('artist').value=t.artist||'';
+    lyricEl('custom').value=lyricPrefs().find(v=>v.id===t.id)?.text||'';
+    dialog.querySelector('details').open=false;
+    results.replaceChildren();
+    status.textContent='Уточни название или убери исполнителя, чтобы увидеть больше вариантов.';
+    function choose(choice) {
+        dialog.close();
+        if(getCurrentTrack()?.id!==t.id) return toast('Трек уже сменился',true);
+        const picks=lyricPrefs().filter(v=>v.id!==t.id);
+        if(choice) picks.unshift({id:t.id,...choice});
+        try {localStorage.setItem('rift.lyric.picks',JSON.stringify(picks.slice(0,20)))}
+        catch {return toast('Не удалось сохранить текст на устройстве',true)}
+        resetLyricOffset();
+        loadLyricsDrawer(t,'',true);
     }
+    lyricEl('auto').onclick=()=>choose(null);
+    lyricEl('save').onclick=()=>{
+        const text=lyricEl('custom').value.trim();
+        if(text) choose({text});
+        else status.textContent='Сначала вставь текст.';
+    };
+    lyricEl('search').onsubmit=async e=>{
+        e.preventDefault();
+        controller?.abort();
+        controller=new AbortController();
+        const signal=controller.signal;
+        results.replaceChildren();
+        const params=new URLSearchParams({title:lyricEl('track').value,artist:lyricEl('artist').value,duration:trackSeconds(t)});
+        status.textContent='Ищу версии в LRCLIB…';
+        try {
+            const response=await fetch('/api/lyrics/options?'+params,{signal});
+            if(!response.ok) throw Error();
+            const {items}=await response.json();
+            if(signal.aborted) return;
+            status.textContent=items.length?'Выбери версию для этого трека':'Версий нет. Попробуй другое название или вставь текст.';
+            for(const data of items){
+                const btn=document.createElement('button');
+                const sec=data.matched_duration;
+                btn.textContent=[data.matched_artist+' — '+data.matched_title,data.matched_album,sec?Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0'):'',
+                    data.instrumental?'Без вокала':data.synced?'Синхронный':'Авто-такт'].filter(Boolean).join(' · ');
+                btn.onclick=()=>choose(data.synced||data.instrumental?{data}:{text:data.lyrics});
+                results.append(btn);
+            }
+        } catch { if(!signal.aborted) status.textContent='Ошибка поиска. Проверь подключение.' }
+    };
+    dialog.showModal();
+}
+
+function adjustLyricDuration(cur){
+    if(!cur || state.lrcTrackId!==cur.id || !state.lrcIsEstimated || !state.lrcBaseLines.length ||
+        !Number.isFinite(audio.duration) || audio.duration<=0 || !state.lrcLoadedDuration ||
+        Math.abs(audio.duration-state.lrcLoadedDuration)<1) return;
+    const ratio=audio.duration/state.lrcLoadedDuration;
+    state.lrcBaseLines=state.lrcBaseLines.map(ln=>({...ln,time:Math.round(ln.time*ratio*1000)/1000}));
+    state.lrcLines=applySavedLyricCalibration(cur.id,state.lrcBaseLines);
+    state.lrcLoadedDuration=audio.duration;
+    state.lrcActiveIdx=-2;
+    syncKaraokeLyrics(audio.currentTime||0);
 }
 
 let _lyricsDebounceTimer = null;
@@ -3596,7 +3674,7 @@ function scheduleLyricsLoad(track, delayMs = 260) {
     }, delayMs);
 }
 
-async function loadLyricsDrawer(track, customQuery = '') {
+async function loadLyricsDrawer(track, customQuery = '', refresh = false) {
     clearTimeout(_lyricsDebounceTimer);
     if (_lyricsAbortCtrl) {
         try { _lyricsAbortCtrl.abort(); } catch (e) {}
@@ -3608,6 +3686,8 @@ async function loadLyricsDrawer(track, customQuery = '') {
     state.lrcStageNodes = [];
     state.lrcDrawerNodes = [];
     state.lrcActiveIdx = -1;
+    state.lrcIsEstimated=false;
+    state.lrcBaseLines=[];
     state.lrcTrackId = track ? track.id : null;
     if (!track) {
         if (state.drawerMode === 'lyrics') body.innerHTML = '<div class="empty-box"><strong>Нет активного трека</strong></div>';
@@ -3626,22 +3706,31 @@ async function loadLyricsDrawer(track, customQuery = '') {
             title: track.title || '',
             artist: track.artist || '',
             album: track.album || '',
-            duration: String(Math.round(audio.duration || track.duration || 0)),
+            duration: String(trackSeconds(track)),
             q: `${track.artist} ${track.title}`,
         });
         if (customQuery) params.set('custom_q', customQuery);
         _lyricsAbortCtrl = new AbortController();
-        const res = await fetch(`/api/lyrics/${encodeURIComponent(track.id)}?${params.toString()}`, { signal: _lyricsAbortCtrl.signal });
-        const data = await res.json();
-        if (getCurrentTrack()?.id !== track.id) return;
-
+        const signal = _lyricsAbortCtrl.signal;
+        if(refresh) params.set('refresh','1');
+        const pick=lyricPrefs().find(v=>v.id===track.id);
+        let data=pick?.data;
+        if(!data) {
+            const url=pick?.text?'align':encodeURIComponent(track.id);
+            const opts=pick?.text?{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:pick.text})}:{signal};
+            const response=await fetch('/api/lyrics/'+url+'?'+params,opts);
+            if(!response.ok) throw Error();
+            data=await response.json();
+        }
+        if (signal.aborted || getCurrentTrack()?.id !== track.id) return;
         state.lrcIsEstimated = Boolean(data.estimated);
-        state.lrcLoadedDuration = Math.round(audio.duration || track.duration || 0);
+        state.lrcLoadedDuration = Number(data.timing_duration || params.get('duration'));
         loadSavedLyricOffset(track.id);
         toggleLyricTapSyncMode(true);
         if (data.synced && Array.isArray(data.lines) && data.lines.length) {
             state.lrcBaseLines = data.lines.map(x => ({ ...x }));
             state.lrcLines = applySavedLyricCalibration(track.id, state.lrcBaseLines);
+            adjustLyricDuration(track);
         } else {
             state.lrcBaseLines = [];
         }
@@ -4548,19 +4637,7 @@ audio.addEventListener('loadedmetadata', () => {
         }
     }
     pushPlayerStateToIsland(true);
-    if (cur && state.lrcIsEstimated && state.lrcBaseLines.length && audio.duration && isFinite(audio.duration) && state.lrcLoadedDuration > 10 && Math.abs(audio.duration - state.lrcLoadedDuration) > 4) {
-        const ratio = audio.duration / state.lrcLoadedDuration;
-        if (ratio > 0.45 && ratio < 2.2) {
-            state.lrcBaseLines = state.lrcBaseLines.map(ln => ({
-                ...ln,
-                time: Math.max(0, Math.round(ln.time * ratio * 100) / 100),
-            }));
-            state.lrcLines = applySavedLyricCalibration(cur.id, state.lrcBaseLines);
-            state.lrcLoadedDuration = Math.round(audio.duration);
-            state.lrcActiveIdx = -2;
-            syncKaraokeLyrics(audio.currentTime || 0);
-        }
-    }
+    adjustLyricDuration(cur);
 });
 runIslandCommandLoop();
 
@@ -4629,6 +4706,10 @@ initFallbackBanner();
 // isAndroidApp initialized at top of file
 
 window.riftHandleBack = function () {
+    for (const id of ['sp-modal','lyric-dialog']) {
+        const d=document.getElementById(id);
+        if(d?.open){d.querySelector('[aria-label="Закрыть"]').click();return true}
+    }
     if (document.getElementById('track-menu-sheet')?.classList.contains('open')) {
         closeTrackMenu();
         return true;
@@ -5077,6 +5158,11 @@ async function submitImportPlaylistUrl() {
     const name = (document.getElementById('import-url-name')?.value || '').trim();
     if (!url) {
         toast('Вставь ссылку на плейлист', true);
+        return;
+    }
+    if (window.RiftSpotify?.accepts(url)) {
+        closeModal('modal-import-url');
+        RiftSpotify.launch(url,name);
         return;
     }
     const btn = document.getElementById('btn-import-url-go');

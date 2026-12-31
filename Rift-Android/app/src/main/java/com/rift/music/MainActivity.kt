@@ -107,6 +107,14 @@ class MainActivity : AppCompatActivity() {
         cb?.onReceiveValue(if (uri != null) arrayOf(uri) else emptyArray())
     }
 
+    private val spotifyFiles = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val cb = filePathCallback
+        filePathCallback = null
+        cb?.onReceiveValue(uris.filter { it.scheme == "content" }.toTypedArray())
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,7 +161,7 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_NO_CACHE
-                userAgentString = "$userAgentString RiftAndroid/8.2.25"
+                userAgentString = "$userAgentString RiftAndroid/8.2.27"
             }
             addJavascriptInterface(RiftAndroidBridge(), "RiftAndroid")
             webViewClient = object : WebViewClient() {
@@ -194,7 +202,9 @@ class MainActivity : AppCompatActivity() {
                         else -> "*/*"
                     }
                     return try {
-                        fileChooserLauncher.launch(mime)
+                        if (fileChooserParams?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                            spotifyFiles.launch(arrayOf("application/json", "application/zip", "application/x-zip-compressed", "text/plain", "application/octet-stream"))
+                        } else fileChooserLauncher.launch(mime)
                         true
                     } catch (_: Exception) {
                         this@MainActivity.filePathCallback = null
@@ -348,6 +358,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class RiftAndroidBridge {
+        @JavascriptInterface
+        fun openSpotify(address: String): Boolean {
+            val uri = Uri.parse(address)
+            if (uri.scheme != "https" || uri.userInfo != null || uri.port != -1) return false
+            val allowed = when (uri.host) {
+                "accounts.spotify.com" -> uri.path == "/authorize" &&
+                    uri.getQueryParameter("redirect_uri") == "http://127.0.0.1:" + RiftPlaybackService.serverPort.get() + "/spotify/callback"
+                "developer.spotify.com" -> uri.path == "/dashboard"
+                "www.spotify.com" -> uri.path == "/account/privacy/"
+                else -> false
+            }
+            if (!allowed) return false
+            return try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+                true
+            } catch (_: Exception) { false }
+        }
+
         @JavascriptInterface
         fun updateNowPlaying(jsonStr: String) {
             try {

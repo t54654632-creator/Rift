@@ -12,8 +12,8 @@ android {
         applicationId = "com.rift.music.vpnfix"
         minSdk = 24
         targetSdk = 35
-        versionCode = 846
-        versionName = "8.2.26-vpn"
+        versionCode = 847
+        versionName = "8.2.27-vpn"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

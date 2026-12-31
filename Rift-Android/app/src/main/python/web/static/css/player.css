@@ -4275,3 +4275,15 @@ body.theme-dark.preset-quality .side-drawer {
     color: #fb7185;
     border-color: rgba(251, 113, 133, 0.35);
 }
+
+#lyric-dialog {margin:auto;box-sizing:border-box;width:min(460px,94vw);max-height:85vh;max-height:85dvh;
+    overflow:auto;overscroll-behavior:contain;color:#f0f3f6;background:#13151a;border:1px solid #333740;border-radius:20px;padding:18px}
+#lyric-dialog::backdrop {background:#000a}
+#lyric-dialog div {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#lyric-dialog :is(input,textarea,button) {color:inherit;background:#23262e;border:1px solid #393d46;border-radius:10px;
+    padding:11px;font:inherit;min-height:44px;box-sizing:border-box}
+#lyric-dialog :is(input,textarea),#lyric-results button {display:block;width:100%;margin:10px 0;text-align:left;overflow-wrap:anywhere}
+#lyric-dialog :is(button,summary) {font-size:14px;cursor:pointer}
+#lyric-dialog form button[type=submit],#lyric-save {background:#c9f8ed;color:#0b211d;font-weight:700}
+#lyric-dialog p {font-size:13px;color:#c0c6d2;margin:14px 0;line-height:1.55}
+#lyric-dialog summary {padding:10px 0;color:#9cebd9}

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-LRC_LINE_RE = re.compile(r"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]")
+LRC_LINE_RE = re.compile(r"\[(\d{1,2}):([0-5]\d)(?:[.:,](\d{1,3}))?\]")
 
 
 def normalize_artist_key(artist: str) -> str:
@@ -77,17 +77,20 @@ def parse_lrc_lines(synced_text: str) -> list[dict]:
     if not synced_text:
         return []
     parsed = []
+    offset = re.search(r"\[offset:\s*([+-]?\d{1,8})\s*\]", synced_text, re.I)
+    advance = int(offset.group(1))/1000 if offset else 0
     for raw_line in synced_text.splitlines():
         matches = list(LRC_LINE_RE.finditer(raw_line))
         if not matches:
             continue
         lyric_part = LRC_LINE_RE.sub("", raw_line).strip()
+        lyric_part = re.sub(r"<\d{1,3}:[0-5]\d[.:,]\d{1,3}>", "", lyric_part).strip()
         for m in matches:
             mins = int(m.group(1))
             secs = int(m.group(2))
             frac = m.group(3) or "0"
             ms = int(frac.ljust(3, "0")[:3])
-            t_sec = round(mins * 60 + secs + ms / 1000.0, 3)
+            t_sec = round(max(0, mins * 60 + secs + ms / 1000.0 - advance), 3)
             parsed.append({"time": t_sec, "text": lyric_part or "♪"})
     parsed.sort(key=lambda x: x["time"])
     return parsed

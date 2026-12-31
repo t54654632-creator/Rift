@@ -30,7 +30,48 @@ fn open(url: &str) -> Result<()> {
     Ok(())
 }
 
+// Only the public embed for the supplied playlist. Never forward user cookies,
+// query parameters or media URLs to the renderer.
+fn preview(id: &str) -> Result<V> {
+    ensure!(
+        id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric()),
+        "Проверьте ссылку Spotify"
+    );
+    let mut html = String::new();
+    let response = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .build()?
+        .get(format!("https://open.spotify.com/embed/playlist/{id}"))
+        .send()
+        .context("Не удалось подключиться к Spotify")?;
+    ensure!(
+        response.status().is_success(),
+        "Плейлист недоступен. Проверьте ссылку и доступ к Spotify."
+    );
+    response.take(2_000_001).read_to_string(&mut html)?;
+    ensure!(html.len() <= 2_000_000, "Слишком большой ответ Spotify");
+    let re = regex::Regex::new(r#"(?s)<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>"#)?;
+    let data: V = serde_json::from_str(
+        &re.captures(&html)
+            .context("Spotify не показал плейлист. Проверьте доступ по ссылке.")?[1],
+    )?;
+    let pl = &data["props"]["pageProps"]["state"]["data"]["entity"];
+    ensure!(
+        s(pl, "id") == id && !arr(&pl["trackList"]).is_empty(),
+        "Нет открытых треков. Для закрытого плейлиста используйте вход или архив."
+    );
+    let items:Vec<_>=arr(&pl["trackList"]).iter().map(|t|{
+        if s(t,"entityType")!="track" {return V::Null;}
+        json!({"uri":s(t,"uri"),"name":s(t,"title"),"artist":s(t,"subtitle"),"duration_ms":num(t,"duration")})
+    }).collect();
+    Ok(json!({"name":s(pl,"name"),"items":items}))
+}
+
 pub fn api(a: &App, host: &str, action: &str, b: &V) -> Result<V> {
+    if action == "preview" {
+        return preview(s(b, "id"));
+    }
     if action == "dashboard" || action == "privacy" {
         ensure!(a.view.is_some(), "Откройте настройки Spotify в браузере");
         open(if action == "dashboard" {
